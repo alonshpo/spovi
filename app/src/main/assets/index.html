@@ -15,8 +15,10 @@
     <span id="miniArt" class="art"></span>
     <span class="rt"><b id="miniTitle"></b><small id="miniArtist"></small></span>
   </button>
-  <button class="ib" id="miniLike" data-act="likecur"></button>
-  <button class="ib" id="miniPlay" data-act="toggle"></button>
+  <button class="ib" id="miniLike" data-act="likecur" aria-label="Like"></button>
+  <button class="ib" id="miniPrev" data-act="prev" aria-label="Back"></button>
+  <button class="ib" id="miniPlay" data-act="toggle" aria-label="Play"></button>
+  <button class="ib" id="miniNext" data-act="next" aria-label="Next"></button>
 </div>
 
 <nav id="nav">
@@ -35,6 +37,7 @@
   <div id="art">
     <div id="ytwrap"><div id="yt"></div></div>
     <div id="fileArt"></div>
+    <div id="swipe" data-act="toggle" title="Swipe to change songs"></div>
   </div>
   <div id="sugBar" hidden>
     <span id="sugIc"></span><span id="sugTxt">Picked by smart shuffle</span>

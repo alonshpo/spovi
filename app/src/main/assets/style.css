@@ -91,7 +91,9 @@ a{color:var(--acc)}
 #mini[hidden]{display:none}
 #miniOpen{flex:1;display:flex;align-items:center;gap:10px;text-align:left;height:100%;overflow:hidden}
 #miniArt{width:46px;height:46px;border-radius:6px}
-#miniLike,#miniPlay{color:var(--ink)}
+#miniLike,#miniPlay,#miniPrev,#miniNext{color:var(--ink)}
+#miniPrev,#miniNext{width:38px}
+#miniOpen{touch-action:pan-y;cursor:grab}
 #miniLike.on{color:var(--acc)}
 #miniBar{position:absolute;left:10px;right:10px;bottom:0;height:2px;background:#ffffff22;border-radius:1px;overflow:hidden}
 #miniFill{display:block;height:100%;width:0;background:var(--ink)}
@@ -113,6 +115,8 @@ a{color:var(--acc)}
 #fileArt{position:absolute;inset:0;display:none;place-items:center}
 #fileArt svg{width:38%;height:38%;opacity:.9}
 #art.file #ytwrap{visibility:hidden}
+#swipe{position:absolute;inset:0;z-index:2;touch-action:pan-y;cursor:grab}
+#art{transition:transform .2s,opacity .2s}
 #art.file #fileArt{display:grid}
 #sugBar{display:flex;align-items:center;gap:8px;margin-top:14px;font-size:13px;color:var(--acc2);flex-wrap:wrap}
 #sugBar[hidden]{display:none}

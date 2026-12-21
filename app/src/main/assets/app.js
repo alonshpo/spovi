@@ -177,11 +177,35 @@ function onYtState(e) {
   } else if (s === 2) setPlaying(false);
   else if (s === 0) { setPlaying(false); next(false); }
 }
-function onYtError(e) {
+// Some uploads (often a label's official video) are blocked from playing outside YouTube.
+// Then Groove looks for another upload of the same song and remembers it.
+const altTried = new Set();
+async function findAlt(t) {
+  const bad = new Set(t.badVids || []); bad.add(t.vid); t.badVids = [...bad].slice(-10);
+  const res = await ytSearch(`${t.artist} ${t.title} audio`, 8);
+  const words = norm(t.title).split(' ').filter(w => w.length > 1);
+  const fits = r => !bad.has(r.vid) && words.every(w => norm(r.title + ' ' + r.artist).includes(w));
+  const pick = res.find(r => fits(r) && /topic/i.test(r.artist + ' ' + r.title)) || res.find(fits);
+  if (!pick) return false;
+  t.vid = pick.vid;
+  save();
+  return true;
+}
+async function onYtError(e) {
   if (!isYt()) return;
+  const t = cur, code = e.data;
+  if ([100, 101, 150].includes(code) && !altTried.has(t.id) && S.settings.apiKey && searchesLeft() > 0) {
+    altTried.add(t.id);
+    setPlaying(false, true);
+    toast('This upload is blocked outside YouTube — finding another version…');
+    let ok = false;
+    try { ok = await findAlt(t); } catch (er) {}
+    if (cur !== t) return;
+    if (ok) { engineLoad(t); return; }
+  }
   errRun++;
-  toast(e.data === 101 || e.data === 150 ? "This one can't play outside YouTube — skipping" : "Couldn't play that one — skipping");
-  if (errRun < 5) setTimeout(() => next(false, true), 900); else { setPlaying(false); errRun = 0; }
+  toast(code === 101 || code === 150 ? "Couldn't find a version that plays here — skipping" : "Couldn't play that one — skipping");
+  if (errRun < 5) setTimeout(() => { if (cur === t) next(false, true); }, 1200); else { setPlaying(false); errRun = 0; }
 }
 audio.addEventListener('playing', () => { if (cur && !isYt()) setPlaying(true); });
 audio.addEventListener('pause', () => { if (cur && !isYt() && audio.src) setPlaying(false); });
@@ -200,42 +224,12 @@ function setPlaying(p, silent) {
 // Q.list items: {id, u, sug?:true (smart shuffle pick), q?:true (added by you)}
 const Q = { list: [], idx: -1, orig: [], ctx: null, shuffle: 'off', repeat: 'off' };
 
-function weightMap(ids) {
-  const recent = S.history.slice(0, 20);
-  const m = {};
-  for (const id of ids) {
-    const st = S.stats[id] || { p: 0, s: 0 };
-    let w = 1;
-    if (isLiked(id)) w += 1.5;
-    w += Math.min(st.p, 10) * 0.08;
-    w -= Math.min(st.s, 10) * 0.2;
-    const r = recent.indexOf(id);
-    if (r >= 0) w *= 0.3 + r * 0.035;      // just played → pushed later
-    m[id] = Math.max(0.06, w);
-  }
-  return m;
-}
-// Weighted shuffle that also keeps the same artist from playing back to back.
-function smartOrder(ids, startId) {
-  const w = weightMap(ids);
-  let pool = ids.filter(x => x !== startId);
-  const out = startId ? [startId] : [];
-  while (pool.length) {
-    const recentA = out.slice(-2).map(art).filter(Boolean);
-    let c = pool.filter(id => !recentA.includes(art(id)));
-    if (!c.length) c = pool;
-    let tot = 0; for (const id of c) tot += w[id];
-    let r = Math.random() * tot, k = 0;
-    while (k < c.length - 1 && (r -= w[c[k]]) > 0) k++;
-    out.push(c[k]);
-    pool.splice(pool.indexOf(c[k]), 1);
-  }
-  return out;
-}
+// Shuffle and smart shuffle both play your songs in random order; smart shuffle also mixes in picks.
 function orderFor(ids, startId) {
   if (Q.shuffle === 'off') return ids.slice();
-  if (Q.shuffle === 'on') { const o = shuffleArr(ids.filter(x => x !== startId)); if (startId) o.unshift(startId); return o; }
-  return smartOrder(ids, startId);
+  const o = shuffleArr(ids.filter(x => x !== startId));
+  if (startId) o.unshift(startId);
+  return o;
 }
 function playContext(ids, startIdx, ctx, mode) {
   ids = ids.filter(id => T(id));
@@ -1154,6 +1148,35 @@ let ty = null;
 $('#player').addEventListener('touchstart', e => { ty = e.target.closest('#seek,#queue') || $('#player').scrollTop > 0 ? null : e.touches[0].clientY; }, { passive: true });
 $('#player').addEventListener('touchend', e => { if (ty != null && e.changedTouches[0].clientY - ty > 90) closePlayer(); ty = null; }, { passive: true });
 
+/* ================= swipe to change songs (touch or mouse) ================= */
+function swipeable(el, moveEl, onLeft, onRight) {
+  let x0 = null, y0 = 0, dx = 0, id = null, swiped = false;
+  el.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || !cur) return;
+    x0 = e.clientX; y0 = e.clientY; dx = 0; id = e.pointerId; swiped = false;
+  });
+  el.addEventListener('pointermove', e => {
+    if (x0 === null || e.pointerId !== id) return;
+    dx = e.clientX - x0;
+    const dy = e.clientY - y0;
+    if (!swiped && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) { swiped = true; try { el.setPointerCapture(id); } catch (er) {} }
+    if (swiped) { moveEl.style.transition = 'none'; moveEl.style.transform = `translateX(${dx}px)`; moveEl.style.opacity = String(1 - Math.min(0.6, Math.abs(dx) / 400)); }
+  });
+  const end = () => {
+    if (x0 === null) return;
+    moveEl.style.transition = ''; moveEl.style.transform = ''; moveEl.style.opacity = '';
+    if (swiped && dx < -60) onLeft(); else if (swiped && dx > 60) onRight();
+    x0 = null;
+  };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', () => { swiped = false; end(); });
+  // a swipe shouldn't also count as a tap
+  el.addEventListener('click', e => { if (swiped) { e.stopPropagation(); e.preventDefault(); swiped = false; } }, true);
+}
+function swipePrev() { if (Q.idx > 0) { finishCurrent('skip'); playAt(Q.idx - 1); } else engSeek(0); }
+swipeable($('#swipe'), $('#art'), () => next(true), swipePrev);
+swipeable($('#miniOpen'), $('#miniOpen'), () => next(true), swipePrev);
+
 /* ================= app API (used by Android) ================= */
 window.app = {
   remote(cmd) {
@@ -1195,6 +1218,7 @@ $('#nav').innerHTML = [['home', 'home', 'Home'], ['search', 'search', 'Search'],
 $('#pClose').innerHTML = ic('down', 30); $('#pMore').innerHTML = ic('more');
 $('#bPrev').innerHTML = ic('prev'); $('#bNext').innerHTML = ic('next');
 $('#miniLike').innerHTML = ic('heartO'); setPlaying(false, true);
+$('#miniPrev').innerHTML = ic('prev'); $('#miniNext').innerHTML = ic('next');
 A?.setAdblock(!!S.settings.adblock);
 pruneDz();
 try { if (stamp()) saveNow(); else localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
