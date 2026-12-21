@@ -19,6 +19,17 @@ case "$(uname -m)" in
   *) echo "Unsupported CPU: $(uname -m)"; exit 1 ;;
 esac
 
+echo "==> Making sure the server has enough memory (adding swap)"
+if [ "$(swapon --show --noheadings 2>/dev/null | wc -l)" = 0 ]; then
+  if [ ! -f /swapfile ]; then
+    fallocate -l 2G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none
+    chmod 600 /swapfile
+    mkswap /swapfile >/dev/null
+  fi
+  swapon /swapfile
+  grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
 echo "==> Setting up folders and user"
 mkdir -p "$APP" "$DATA" "$CONF"
 id groove >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --shell /usr/sbin/nologin groove
@@ -60,10 +71,10 @@ After=network.target
 [Service]
 User=groove
 Environment=GROOVE_DATA=$DATA
-ExecStart=$APP/node/bin/node $APP/server.js
+ExecStart=$APP/node/bin/node --max-old-space-size=96 $APP/server.js
 Restart=always
 RestartSec=3
-MemoryMax=200M
+MemoryMax=150M
 
 [Install]
 WantedBy=multi-user.target
