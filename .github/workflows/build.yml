@@ -22,19 +22,14 @@ jobs:
           gradle-version: "8.14.3"
       - name: Load signing key
         env:
-          KS: ${{ secrets.KEYSTORE_B64 }}
-          KP: ${{ secrets.KEYSTORE_PASS }}
+          SEED: ${{ secrets.KEYSTORE_B64 }}
         run: |
-          if [ -n "$KS" ]; then
-            # Pasting on a phone can add spaces or line breaks: keep only base64 characters.
-            CLEAN=$(printf '%s' "$KS" | tr -cd 'A-Za-z0-9+/=')
-            echo "Key length: ${#CLEAN} characters (expected 1352)"
-            printf '%s' "$CLEAN" | base64 -d > "$RUNNER_TEMP/groove.jks"
-            KP=$(printf '%s' "$KP" | tr -d '[:space:]')
-            keytool -list -storetype PKCS12 -keystore "$RUNNER_TEMP/groove.jks" -storepass "$KP" > /dev/null || { echo "::error::The saved key or password doesn't match. Re-paste both secrets."; exit 1; }
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/groove.jks" >> "$GITHUB_ENV"
-            echo "KEYSTORE_PASS=$KP" >> "$GITHUB_ENV"
-            echo "Signing with the saved key"
+          if [ -n "$SEED" ]; then
+            pip install --quiet cryptography
+            PASS=$(openssl rand -hex 16)
+            python3 .github/make_keystore.py "$RUNNER_TEMP/groove.p12" "$PASS"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/groove.p12" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASS=$PASS" >> "$GITHUB_ENV"
           else
             echo "No saved key: using a throwaway debug key"
           fi

@@ -29,6 +29,7 @@ android {
         if (keystoreFile != null) {
             create("stable") {
                 storeFile = keystoreFile
+                storeType = "pkcs12"
                 storePassword = System.getenv("KEYSTORE_PASS")
                 keyAlias = System.getenv("KEY_ALIAS") ?: "groove"
                 keyPassword = System.getenv("KEYSTORE_PASS")
