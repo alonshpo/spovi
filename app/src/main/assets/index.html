@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Groove</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="view"></main>
+
+<div id="mini" hidden>
+  <div id="miniBar"><i id="miniFill"></i></div>
+  <button id="miniOpen" data-act="openplayer">
+    <span id="miniArt" class="art"></span>
+    <span class="rt"><b id="miniTitle"></b><small id="miniArtist"></small></span>
+  </button>
+  <button class="ib" id="miniLike" data-act="likecur"></button>
+  <button class="ib" id="miniPlay" data-act="toggle"></button>
+</div>
+
+<nav id="nav">
+  <button data-act="tab" data-v="home"></button>
+  <button data-act="tab" data-v="search"></button>
+  <button data-act="tab" data-v="library"></button>
+  <button data-act="tab" data-v="settings"></button>
+</nav>
+
+<section id="player" aria-hidden="true">
+  <header>
+    <button class="ib" data-act="closeplayer" id="pClose"></button>
+    <small id="pCtx"></small>
+    <button class="ib" data-act="morecur" id="pMore"></button>
+  </header>
+  <div id="art">
+    <div id="ytwrap"><div id="yt"></div></div>
+    <div id="fileArt"></div>
+  </div>
+  <div id="sugBar" hidden>
+    <span id="sugIc"></span><span>Picked by smart shuffle</span>
+    <button data-act="sugadd" id="sugAdd">Add</button>
+    <button data-act="sugno">Not for me</button>
+  </div>
+  <div class="meta">
+    <div class="rt"><h2 id="pTitle"></h2><p id="pArtist"></p></div>
+    <button class="ib" id="pLike" data-act="likecur"></button>
+  </div>
+  <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Seek">
+  <div class="times"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
+  <div class="ctrls">
+    <button class="ib" id="bShuf" data-act="shuffle" aria-label="Shuffle"></button>
+    <button class="ib" id="bPrev" data-act="prev" aria-label="Previous"></button>
+    <button id="bPlay" data-act="toggle" aria-label="Play"></button>
+    <button class="ib" id="bNext" data-act="next" aria-label="Next"></button>
+    <button class="ib" id="bRep" data-act="repeat" aria-label="Repeat"></button>
+  </div>
+  <small id="shufLabel"></small>
+  <button id="bQueue" data-act="queue">Up next</button>
+  <div id="queue" hidden></div>
+</section>
+
+<div id="sheet" hidden></div>
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

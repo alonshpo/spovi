@@ -1,0 +1,50 @@
+# Groove
+
+A Spotify-style music player for Android that streams songs from YouTube, with smart shuffle, ad blocking, and offline playback for your own music files.
+
+## What it does
+
+- **Stream from YouTube.** Search for any song (this needs a free YouTube key, see below), paste a YouTube link, or share a song to Groove from the YouTube or YouTube Music app.
+- **Smart shuffle.** Tap the shuffle button twice, or use "Smart shuffle" on any playlist. It:
+  - mixes in new songs that fit, marked ✦. You can add them to the playlist or tap "Not for me".
+  - keeps the same artist from playing twice in a row
+  - plays songs you like more often, and pushes back songs you just heard
+  - learns from your skips: songs you keep skipping come up less, and stop being suggested
+- **Keep playing.** When the queue runs out, it carries on with similar songs. You can turn this off in Settings.
+- **Downloads.** Library → Downloads → Add files copies music files from your phone into Groove so they play offline.
+- **Ad blocking.** Blocks known ad and tracking servers, the way browser ad blockers do. YouTube serves some ads from its own servers, so this catches many ads but not all. You can turn it off in Settings.
+- **Background playback.** Music keeps going with the screen off, with controls on the lock screen and in the notification, and it works with headphone buttons.
+- **Likes, playlists, queue, repeat, and a backup and restore** for your library.
+
+YouTube can't be downloaded in Groove, only streamed. Downloads are for music files you already own.
+
+## Get the APK without a computer (GitHub, from your phone)
+
+1. Make a free account at github.com and create a new **private** repository.
+2. Upload all the files in this folder, keeping the folders as they are. The hidden `.github` folder is needed too.
+3. Open the **Actions** tab. The "Build APK" job runs on its own, or you can tap **Run workflow**. It takes about 5 minutes.
+4. Open the finished run, download **Groove-apk** (it comes as a zip), unzip it, and tap `app-release.apk` to install. Android will ask you to allow installs from your browser or files app.
+
+Each cloud build is signed with a new key. To install a newer build, uninstall the old one first. Back up your library first: Settings → Copy backup.
+
+## Or build it in Android Studio
+
+Open this folder in Android Studio, let it sync, and press Run.
+
+## Get your YouTube key (free, about 2 minutes)
+
+1. Go to https://console.cloud.google.com/apis/library/youtube.googleapis.com, sign in, create a project if it asks, and tap **Enable**.
+2. Go to https://console.cloud.google.com/apis/credentials → **Create credentials** → **API key**.
+3. In Groove, open Settings and paste the key.
+
+The free quota allows about 100 searches a day. Smart shuffle saves its YouTube suggestions for 5 days, so it uses very little of that quota.
+
+## How it's built
+
+- `app/src/main/assets/`: the player interface and smart shuffle (`app.js`), written in HTML, CSS and JavaScript.
+- `MainActivity.kt`: the app shell. It hosts the player, adds music files, and handles links shared from other apps.
+- `AdBlocker.kt`: the list of blocked ad and tracking servers.
+- `PlaybackService.kt`: background playback, the media notification, and lock-screen and headphone controls.
+- `LocalMusic.kt`: serves your downloaded files to the player, with seeking.
+
+YouTube plays through YouTube's official embedded player.
