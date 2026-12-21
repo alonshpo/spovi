@@ -105,10 +105,10 @@ function artHTML(t, cls = 'art') {
 }
 
 /* ================= YouTube search ================= */
-async function ytSearch(q, n = 20) {
+async function ytSearch(q, n = 20, anyCategory) {
   const k = S.settings.apiKey.trim();
   if (!k) throw new Error('nokey');
-  const u = 'https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&videoCategoryId=10&maxResults=' + n +
+  const u = 'https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true' + (anyCategory ? '' : '&videoCategoryId=10') + '&maxResults=' + n +
     '&q=' + encodeURIComponent(q) + '&key=' + encodeURIComponent(k);
   quota().used++; save();
   const r = await fetch(u);
@@ -120,7 +120,9 @@ async function ytSearch(q, n = 20) {
   return (j.items || []).filter(i => i.id && i.id.videoId).map(i => {
     const c = cleanTitle(i.snippet.title, i.snippet.channelTitle);
     const th = i.snippet.thumbnails || {};
-    return mkYt(i.id.videoId, c.title, c.artist, (th.high || th.medium || th.default || {}).url);
+    const t = mkYt(i.id.videoId, c.title, c.artist, (th.high || th.medium || th.default || {}).url);
+    if (!t.raw) t.raw = decode(i.snippet.title);
+    return t;
   });
 }
 
@@ -180,23 +182,29 @@ function onYtState(e) {
 }
 // Some uploads (often a label's official video) are blocked from playing outside YouTube.
 // Then Groove looks for another upload of the same song and remembers it.
-const altTried = new Set();
+const altTries = {};
 async function findAlt(t) {
   const bad = new Set(t.badVids || []); bad.add(t.vid); t.badVids = [...bad].slice(-10);
-  const res = await ytSearch(`${t.artist} ${t.title} audio`, 8);
+  // search with the original YouTube title (finds re-uploads of the same video), in every category
+  const q = (t.raw || `${t.artist} ${t.title}`).replace(/[\[\]【】「」『』()（）|]/g, ' ').replace(/\s+/g, ' ').trim();
+  const res = await ytSearch(q, 10, true);
   const words = norm(t.title).split(' ').filter(w => w.length > 1);
-  const fits = r => !bad.has(r.vid) && words.every(w => norm(r.title + ' ' + r.artist).includes(w));
-  const pick = res.find(r => fits(r) && /topic/i.test(r.artist + ' ' + r.title)) || res.find(fits);
-  if (!pick) return false;
-  t.vid = pick.vid;
+  const score = r => {
+    const h = norm(r.title + ' ' + r.artist + ' ' + (r.raw || ''));
+    const hit = words.filter(w => h.includes(w)).length;
+    return (words.length ? hit / words.length : 0) + (/topic/i.test(r.artist + ' ' + (r.raw || '')) ? 0.15 : 0);
+  };
+  const best = res.filter(r => !bad.has(r.vid)).map(r => ({ r, s: score(r) })).filter(x => x.s >= 0.6).sort((a, b) => b.s - a.s)[0];
+  if (!best) return false;
+  t.vid = best.r.vid;
   save();
   return true;
 }
 async function onYtError(e) {
   if (!isYt()) return;
   const t = cur, code = e.data;
-  if ([100, 101, 150].includes(code) && !altTried.has(t.id) && S.settings.apiKey && searchesLeft() > 0) {
-    altTried.add(t.id);
+  if ([100, 101, 150].includes(code) && (altTries[t.id] || 0) < 2 && S.settings.apiKey && searchesLeft() > 0) {
+    altTries[t.id] = (altTries[t.id] || 0) + 1;
     setPlaying(false, true);
     toast('This upload is blocked outside YouTube — finding another version…');
     let ok = false;
@@ -205,7 +213,10 @@ async function onYtError(e) {
     if (ok) { engineLoad(t); return; }
   }
   errRun++;
-  toast(code === 101 || code === 150 ? "Couldn't find a version that plays here — skipping" : "Couldn't play that one — skipping");
+  toast(![100, 101, 150].includes(code) ? "Couldn't play that one — skipping"
+    : !S.settings.apiKey ? 'Blocked outside YouTube — add your YouTube key in Settings so Groove can find another version'
+    : !searchesLeft() ? "Blocked outside YouTube, and today's searches are used up — skipping"
+    : "Couldn't find another version that plays here — skipping");
   if (errRun < 5) setTimeout(() => { if (cur === t) next(false, true); }, 1200); else { setPlaying(false); errRun = 0; }
 }
 audio.addEventListener('playing', () => { if (cur && !isYt()) setPlaying(true); });
@@ -1139,6 +1150,7 @@ async function importPlaylist(listId) {
         const c = cleanTitle(sn.title, sn.videoOwnerChannelTitle);
         const th = sn.thumbnails || {};
         const t = mkYt(vid, c.title, c.artist, (th.high || th.medium || th.default || {}).url);
+        if (!t.raw) t.raw = decode(sn.title);
         keep(t.id); ids.push(t.id);
       }
       page = j.nextPageToken || '';
