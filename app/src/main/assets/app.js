@@ -58,7 +58,13 @@ const S = (() => {
 })();
 let saveT;
 function save() { clearTimeout(saveT); saveT = setTimeout(saveNow, 400); }
-function saveNow() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Storage is full'); } }
+function saveNow() {
+  clearTimeout(saveT);
+  let changed = false;
+  try { changed = stamp(); } catch (e) {}
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Storage is full'); }
+  if (changed) scheduleSync();
+}
 
 /* ================= tracks ================= */
 const temp = {};
@@ -616,6 +622,112 @@ function updateBox() {
 }
 function refreshUpdUI() { const b = $('#updbox'); if (b) b.outerHTML = updateBox(); const h = $('#updbanner'); if (h) h.hidden = !(upd.info && upd.info.available); }
 
+/* ================= sync between devices (your own server) ================= */
+// Likes, playlists, "not for me" picks and settings are synced. Each change gets a timestamp
+// (by comparing with a snapshot), so changes from two devices merge instead of overwriting.
+const SYNCED_SETTINGS = ['apiKey', 'smartEvery', 'autoplay', 'discovery'];
+const plSig = p => JSON.stringify([p.name, p.ids, p.yt || '']);
+const setSig = () => JSON.stringify(SYNCED_SETTINGS.map(k => S.settings[k]));
+function takeSnap() {
+  S.snap = { liked: S.liked.slice(), disliked: S.disliked.slice(), badArtists: (S.badArtists || []).slice(),
+    pl: Object.fromEntries(S.playlists.map(p => [p.id, plSig(p)])), settings: setSig() };
+}
+function stamp() {
+  const now = Date.now();
+  const L = S.slog || (S.slog = { liked: {}, disliked: {}, badArtists: {}, plDel: {}, settingsAt: 0 });
+  const snap = S.snap;
+  let changed = false;
+  for (const kind of ['liked', 'disliked', 'badArtists']) {
+    const arr = S[kind] || [];
+    if (!snap) { arr.forEach((id, i) => { if (!L[kind][id]) L[kind][id] = [true, kind === 'liked' ? arr.length - i : 1]; }); continue; }
+    const cur = new Set(arr), prev = new Set(snap[kind]);
+    for (const id of cur) if (!prev.has(id)) { L[kind][id] = [true, now]; changed = true; }
+    for (const id of prev) if (!cur.has(id)) { L[kind][id] = [false, now]; changed = true; }
+  }
+  for (const p of S.playlists) {
+    if (!p.c) p.c = now;
+    if (!snap) { p.mt = p.mt || 1; continue; }
+    if (snap.pl[p.id] !== plSig(p)) { p.mt = now; changed = true; }
+  }
+  if (snap) for (const id in snap.pl) if (!S.playlists.some(p => p.id === id)) { L.plDel[id] = now; changed = true; }
+  if (!snap) { if (S.settings.apiKey && !L.settingsAt) L.settingsAt = 1; }
+  else if (snap.settings !== setSig()) { L.settingsAt = now; changed = true; }
+  takeSnap();
+  return changed;
+}
+function exportDoc() {
+  const L = S.slog;
+  const ids = new Set([...Object.keys(L.liked), ...Object.keys(L.disliked), ...S.playlists.flatMap(p => p.ids)]);
+  const tracks = {};
+  for (const id of ids) { const t = S.tracks[id]; if (t && t.kind !== 'file') tracks[id] = t; }
+  return {
+    v: 1, tracks, liked: L.liked, disliked: L.disliked, badArtists: L.badArtists,
+    playlists: Object.fromEntries(S.playlists.map(p => [p.id, p])), plDel: L.plDel,
+    settings: Object.fromEntries(SYNCED_SETTINGS.map(k => [k, S.settings[k]])), settingsAt: L.settingsAt
+  };
+}
+const onIds = log => Object.entries(log || {}).filter(([, v]) => v[0]).sort((a, b) => b[1][1] - a[1][1]).map(([k]) => k);
+function importDoc(d) {
+  for (const id in d.tracks || {}) { const t = d.tracks[id], mine = S.tracks[id]; if (!mine || (!mine.vid && t.vid)) S.tracks[id] = t; }
+  const L = S.slog;
+  L.liked = d.liked || {}; L.disliked = d.disliked || {}; L.badArtists = d.badArtists || {}; L.plDel = d.plDel || {};
+  S.liked = onIds(L.liked); S.disliked = onIds(L.disliked); S.badArtists = onIds(L.badArtists);
+  S.playlists = Object.values(d.playlists || {}).sort((a, b) => (a.c || 0) - (b.c || 0));
+  if (d.settings && (d.settingsAt || 0) >= (L.settingsAt || 0)) {
+    for (const k of SYNCED_SETTINGS) if (d.settings[k] !== undefined) S.settings[k] = d.settings[k];
+    L.settingsAt = d.settingsAt || 0;
+  }
+  takeSnap();
+}
+let syncing = false, syncT = null, syncAgain = false;
+const syncOn = () => !!(S.syncCfg && S.syncCfg.url && S.syncCfg.code);
+function scheduleSync() { if (!syncOn()) return; clearTimeout(syncT); syncT = setTimeout(() => syncNow(false), 3000); }
+async function syncNow(manual) {
+  if (!syncOn()) { if (manual) toast('Add your server address and sync code first'); return; }
+  if (syncing) { syncAgain = true; return; }
+  syncing = true;
+  const c = S.syncCfg;
+  try {
+    stamp();
+    const r = await fetch(c.url.replace(/\/+$/, '') + '/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + c.code },
+      body: JSON.stringify(exportDoc())
+    });
+    if (r.status === 401) throw new Error('the sync code is wrong');
+    if (!r.ok) throw new Error('server error ' + r.status);
+    const remote = await r.json();
+    stamp(); // anything you changed while the request was on its way
+    importDoc(GrooveMerge.merge(remote, exportDoc()));
+    c.last = Date.now(); c.err = '';
+    localStorage.setItem(KEY, JSON.stringify(S));
+    if (manual) toast('Synced');
+    if (!['settings', 'search'].includes(view.name)) render(); else refreshSyncUI();
+    refreshHearts(); renderQueue();
+  } catch (e) {
+    c.err = /fetch|network|load/i.test(e.message) ? "can't reach the server" : e.message;
+    try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (er) {}
+    if (manual) toast("Sync didn't work: " + c.err);
+    refreshSyncUI();
+  } finally {
+    syncing = false;
+    if (syncAgain) { syncAgain = false; scheduleSync(); }
+  }
+}
+function ago(t) {
+  const s = Math.round((Date.now() - t) / 1000);
+  return s < 60 ? 'just now' : s < 3600 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + ' h ago' : new Date(t).toLocaleDateString();
+}
+function syncStatus() {
+  const c = S.syncCfg;
+  if (!syncOn()) return 'Not set up.';
+  if (c.err) return 'Last try failed: ' + esc(c.err) + (c.last ? ` (last synced ${ago(c.last)})` : '');
+  return c.last ? 'Last synced ' + ago(c.last) + '.' : 'Not synced yet.';
+}
+function refreshSyncUI() { const el = $('#syncst'); if (el) el.innerHTML = syncStatus(); }
+setInterval(() => syncNow(false), 90000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow(false); });
+
 /* ================= views ================= */
 let view = { name: 'home' };
 const stack = [];
@@ -742,6 +854,14 @@ const VIEWS = {
       <p>YouTube searches left today: <b>${searchesLeft()} of 100</b>. New-artist discovery stops at ${100 - DISCOVERY_BUDGET} left so you can still search; it then uses your library and saved picks. Resets at 10:00 Israel time.</p>
       <div class="btns"><button class="btn ghost" data-act="resetlearn">Reset what it learned</button></div></div>
     ${updateBox()}
+    <div class="box"><h4>Sync between devices</h4>
+      <p>Keeps your likes, playlists and settings the same on your phone and computer, through your own sync server. Downloads stay on the device that has the files.</p>
+      <form id="syncf" class="field">
+        <label for="syncUrl">Server address</label><input id="syncUrl" value="${esc(S.syncCfg?.url || '')}" placeholder="https://1-2-3-4.sslip.io" autocomplete="off" spellcheck="false" inputmode="url">
+        <label for="syncCode">Sync code</label><input id="syncCode" value="${esc(S.syncCfg?.code || '')}" autocomplete="off" spellcheck="false">
+        <div class="btns"><button class="btn">${syncOn() ? 'Save' : 'Turn on sync'}</button>${syncOn() ? '<button type="button" class="btn ghost" data-act="syncnow">Sync now</button><button type="button" class="btn ghost" data-act="syncoff">Turn off</button>' : ''}</div>
+      </form>
+      <p id="syncst" style="margin-top:10px">${syncStatus()}</p></div>
     <div class="box"><h4>Backup</h4><p>Copies your likes, playlists and settings as text. Music files aren't included.</p>
       <div class="btns"><button class="btn ghost" data-act="backup">Copy backup</button><button class="btn ghost" data-act="restore">Restore backup</button></div></div>
     <p class="empty" style="font-size:13px">Groove plays YouTube through YouTube's official player.</p>`;
@@ -975,6 +1095,8 @@ document.addEventListener('click', e => {
     case 'mi': { const fn = sheetFns[+d.i]; fn && fn(); break; }
     case 'closesheet': closeSheet(); break;
     case 'checkupd': checkUpdate(true); break;
+    case 'syncnow': syncNow(true); break;
+    case 'syncoff': S.syncCfg = null; saveNow(); render(); toast('Sync turned off on this device'); break;
     case 'installupd': if (A && A.installUpdate) { upd.err = ''; upd.pct = 0; if (view.name !== 'settings') tab('settings'); else refreshUpdUI(); A.installUpdate(); } break;
     case 'ext': A ? A.openUrl(el.href) : open(el.href); break;
     case 'setbool': {
@@ -985,7 +1107,7 @@ document.addEventListener('click', e => {
     case 'testkey': ytSearch('music', 1).then(() => toast('Your key works')).catch(er => toast(er.message === 'nokey' ? 'Add a key first' : 'Key problem: ' + er.message)); break;
     case 'resetlearn': confirmSheet('Reset smart shuffle?', 'Clears skips, play counts and "not for me" picks.', 'Reset', () => { S.stats = {}; S.disliked = []; S.sug = {}; S.badArtists = []; save(); render(); toast('Smart shuffle starts fresh'); }); break;
     case 'backup': {
-      const txt = JSON.stringify(Object.assign({}, S, { session: null, settings: Object.assign({}, S.settings, { apiKey: '' }) }));
+      const txt = JSON.stringify(Object.assign({}, S, { session: null, syncCfg: null, settings: Object.assign({}, S.settings, { apiKey: '' }) }));
       if (A) { A.copy(txt); toast('Backup copied — paste it somewhere safe'); }
       else navigator.clipboard?.writeText(txt).then(() => toast('Backup copied'), () => toast("Couldn't copy"));
       break;
@@ -994,7 +1116,7 @@ document.addEventListener('click', e => {
       try {
         const d2 = JSON.parse(txt); if (!d2 || !d2.tracks) throw 0;
         const key = S.settings.apiKey;
-        Object.assign(S, defaults(), d2, { session: null }); S.settings = Object.assign(defaults().settings, d2.settings || {}); if (!S.settings.apiKey) S.settings.apiKey = key;
+        const sc = S.syncCfg; Object.assign(S, defaults(), d2, { session: null, syncCfg: sc }); S.settings = Object.assign(defaults().settings, d2.settings || {}); if (!S.settings.apiKey) S.settings.apiKey = key;
         saveNow(); closeSheet(); render(); toast('Library restored');
       } catch (er) { toast("That doesn't look like a Groove backup"); }
     }, 'Restore', true); break;
@@ -1011,6 +1133,12 @@ document.addEventListener('submit', e => {
   e.preventDefault();
   const f = e.target;
   if (f.id === 'sform') { $('#sq').blur(); doSearch($('#sq').value); }
+  else if (f.id === 'syncf') {
+    let url = $('#syncUrl').value.trim(), code = $('#syncCode').value.trim();
+    if (url && !/^https?:\/\//.test(url)) url = 'https://' + url;
+    if (!url || !code) { toast('Fill in both the address and the code'); return; }
+    S.syncCfg = { url, code }; saveNow(); render(); syncNow(true);
+  }
   else if (f.id === 'keyf') { S.settings.apiKey = $('#apikey').value.trim(); saveNow(); toast(S.settings.apiKey ? 'Key saved' : 'Key removed'); render(); }
   else if (f.id === 'askf') { const fn = sheetFns[0]; const v = $('#askIn').value; if (fn) fn(v); }
 });
@@ -1069,6 +1197,8 @@ $('#bPrev').innerHTML = ic('prev'); $('#bNext').innerHTML = ic('next');
 $('#miniLike').innerHTML = ic('heartO'); setPlaying(false, true);
 A?.setAdblock(!!S.settings.adblock);
 pruneDz();
+try { if (stamp()) saveNow(); else localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
+setTimeout(() => syncNow(false), 1500);
 if (!S.updChecked || Date.now() - S.updChecked > 20 * 36e5) setTimeout(() => checkUpdate(false), 4000);
 
 const sess = S.session;

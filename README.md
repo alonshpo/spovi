@@ -48,6 +48,19 @@ Download **Groove-Setup.exe** from the Releases page and run it. Windows may sho
 
 The desktop app is in `desktop/` (Electron). It runs the same player as the Android app.
 
+## Sync between phone and PC (your own server)
+
+The `server/` folder has a small sync server, about 50 MB of RAM, that runs on any small Linux VM, such as an Oracle Cloud free VM. Likes, playlists, "Not for me" picks and settings sync. Downloads don't, because they stay on the device with the files.
+
+1. **Open ports 80 and 443 in Oracle Cloud:** go to Networking → Virtual cloud networks → your VCN → Subnets → your subnet → Security Lists → Default Security List → **Add Ingress Rules**. Set Source CIDR to `0.0.0.0/0`, IP protocol to TCP, and destination port to `80`, then add a second rule for `443`.
+2. **SSH into the VM** and run:
+   ```
+   curl -fsSL https://raw.githubusercontent.com/alonshpo/spovi/main/server/install.sh | sudo bash
+   ```
+3. It prints a **server address** and a **sync code**. Enter both in Groove on each device: Settings → Sync between devices.
+
+Run the same command again to update the server. Your library and code are kept. The server stores everything in `/var/lib/groove` and keeps a daily backup there for 30 days.
+
 ## How it's built
 
 - `app/src/main/assets/`: the player interface and smart shuffle (`app.js`), written in HTML, CSS and JavaScript.
