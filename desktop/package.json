@@ -1,0 +1,57 @@
+{
+  "name": "groove",
+  "productName": "Groove",
+  "version": "1.0.0",
+  "description": "Spotify-style music player for YouTube with smart shuffle",
+  "main": "main.js",
+  "author": "alonshpo",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "app.groove",
+    "productName": "Groove",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "adblock.js",
+      "package.json",
+      "build/icon.png"
+    ],
+    "extraResources": [
+      {
+        "from": "../app/src/main/assets",
+        "to": "web"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Groove-Setup.${ext}",
+      "shortcutName": "Groove"
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/alonshpo/spovi/releases/latest/download"
+      }
+    ]
+  }
+}

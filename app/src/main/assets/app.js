@@ -584,7 +584,7 @@ function addToPlaylist(id) {
 }
 function deleteFile(id) {
   const t = T(id); if (!t) return;
-  confirmSheet('Delete "' + t.title + '" from your phone?', 'The music file is removed for good.', 'Delete', () => {
+  confirmSheet('Delete "' + t.title + '" from this device?', 'The music file is removed for good.', 'Delete', () => {
     A?.deleteFile(t.file);
     if (cur && cur.id === id) next(true);
     delete S.tracks[id];
@@ -691,7 +691,7 @@ const VIEWS = {
     return `<header class="top"><h1 class="grow">Your library</h1><button class="ib" data-act="newpl" aria-label="New playlist">${ic('add')}</button></header>
     <div class="list">
       <button class="row" data-act="open" data-key="liked">${tileArt('liked', 'heart')}<span class="rt"><b>Liked songs</b><small>${S.liked.length} songs</small></span></button>
-      <button class="row" data-act="open" data-key="files">${tileArt('dlart', 'dl')}<span class="rt"><b>Downloads</b><small>${f} songs on this phone · play offline</small></span></button>
+      <button class="row" data-act="open" data-key="files">${tileArt('dlart', 'dl')}<span class="rt"><b>Downloads</b><small>${f} songs saved here · play offline</small></span></button>
       <button class="row" data-act="open" data-key="history">${tileArt('hist', 'history')}<span class="rt"><b>Recently played</b><small>${S.history.length} songs</small></span></button>
       ${S.playlists.map(p => `<button class="row" data-act="open" data-key="pl:${esc(p.id)}">${plArt(p)}<span class="rt"><b>${esc(p.name)}</b><small>Playlist · ${p.ids.length} songs</small></span></button>`).join('')}
       <button class="row" data-act="newpl"><span class="art gen" style="--h:0;background:var(--s2)">${ic('add', 26)}</span><span class="rt"><b>New playlist</b></span></button>
@@ -704,7 +704,7 @@ const VIEWS = {
     const isPl = v.key.startsWith('pl:');
     const extra = v.key === 'files' ? `<button class="sbtn" data-act="import">${ic('upload', 18)}Add files</button>` :
       isPl ? `<button class="ib" data-act="plmore" data-key="${esc(v.key)}" aria-label="Playlist options">${ic('more')}</button>` : '';
-    const empty = v.key === 'files' ? `<div class="empty"><b>No downloads yet</b>Add music files from your phone and they'll play offline, with no internet.</div><div class="btns" style="justify-content:center"><button class="btn" data-act="import">${ic('upload', 20)}Add music files</button></div>`
+    const empty = v.key === 'files' ? `<div class="empty"><b>No downloads yet</b>Add music files and they'll play offline, with no internet.</div><div class="btns" style="justify-content:center"><button class="btn" data-act="import">${ic('upload', 20)}Add music files</button></div>`
       : isPl ? `<div class="empty"><b>This playlist is empty</b>Find songs in Search and use ⋮ → Add to playlist.</div><div class="btns" style="justify-content:center"><button class="btn" data-act="tab" data-v="search">Find songs</button></div>`
       : `<div class="empty"><b>Nothing here yet</b></div>`;
     return `<header class="top"><button class="ib" data-act="back" aria-label="Back">${ic('back')}</button></header>
@@ -833,7 +833,7 @@ function trackMenu(id, key) {
   if (key && key.startsWith('pl:')) items.push({ label: 'Remove from this playlist', icon: 'close', fn: () => { const p = S.playlists.find(x => x.id === key.slice(3)); if (p) p.ids = p.ids.filter(x => x !== id); save(); closeSheet(); render(); } });
   if (t.artist && S.settings.apiKey) items.push({ label: 'More by ' + t.artist, icon: 'person', fn: () => { closeSheet(); closePlayer(); doSearch(t.artist); } });
   if (t.kind === 'yt' && t.vid) items.push({ label: 'Open in YouTube', icon: 'open', fn: () => { closeSheet(); A ? A.openUrl('https://www.youtube.com/watch?v=' + t.vid) : open('https://www.youtube.com/watch?v=' + t.vid); } });
-  if (t.kind === 'file') items.push({ label: 'Delete from phone', icon: 'trash', danger: true, fn: () => deleteFile(id) });
+  if (t.kind === 'file') items.push({ label: 'Delete from this device', icon: 'trash', danger: true, fn: () => deleteFile(id) });
   items.push({ label: 'Not for me', icon: 'block', fn: () => { if (!S.disliked.includes(id)) S.disliked.push(id); S.liked = S.liked.filter(x => x !== id); save(); closeSheet(); toast("Smart shuffle won't pick this one"); refreshHearts(); } });
   menu(t.title, items, t.artist);
 }
@@ -897,7 +897,7 @@ document.addEventListener('click', e => {
       ]);
       break;
     }
-    case 'import': if (A) A.importFiles(); else toast('Adding files works in the Android app'); break;
+    case 'import': if (A) A.importFiles(); else toast('Adding files works in the Groove app'); break;
     case 'mi': { const fn = sheetFns[+d.i]; fn && fn(); break; }
     case 'closesheet': closeSheet(); break;
     case 'checkupd': checkUpdate(true); break;

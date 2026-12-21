@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  android:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,13 +37,47 @@ jobs:
         run: gradle assembleRelease --no-daemon
       - name: Name the APK
         run: cp app/build/outputs/apk/release/app-release.apk Groove.apk
-      - name: Publish release
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: Groove.apk
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: npm version "1.0.${{ github.run_number }}" --no-git-tag-version
+      - run: npx electron-builder --win --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            desktop/dist/Groove-Setup.exe
+            desktop/dist/Groove-Setup.exe.blockmap
+            desktop/dist/latest.yml
+
+  release:
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
           name: Groove build ${{ github.run_number }}
           body: |
-            Tap **Groove.apk** below to download and install.
-            Or update from inside Groove: Settings → App updates.
-          files: Groove.apk
+            **Android:** tap **Groove.apk** below.
+            **Windows:** download **Groove-Setup.exe** and run it.
+            Already installed? Update from inside Groove: Settings → App updates.
+          files: out/*
           make_latest: true

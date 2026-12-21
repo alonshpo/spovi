@@ -42,6 +42,12 @@ Open this folder in Android Studio, let it sync, and press Run.
 
 The free quota allows about 100 searches a day. Smart shuffle saves its YouTube suggestions for 5 days, so it uses very little of that quota.
 
+## Windows app
+
+Download **Groove-Setup.exe** from the Releases page and run it. Windows may show "Windows protected your PC" because the app isn't signed with a paid certificate. Click **More info** → **Run anyway**. It installs for your user only, adds a Start menu shortcut, and updates itself from Settings → App updates. Media keys on your keyboard control Groove.
+
+The desktop app is in `desktop/` (Electron). It runs the same player as the Android app.
+
 ## How it's built
 
 - `app/src/main/assets/`: the player interface and smart shuffle (`app.js`), written in HTML, CSS and JavaScript.

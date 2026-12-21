@@ -1,0 +1,6 @@
+desktop/node_modules/
+desktop/dist/
+.gradle/
+build/
+app/build/
+local.properties

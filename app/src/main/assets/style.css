@@ -159,3 +159,18 @@ a{color:var(--acc)}
 
 #toast{position:fixed;left:50%;bottom:140px;transform:translateX(-50%) translateY(20px);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;font-weight:600;opacity:0;pointer-events:none;transition:.2s;z-index:30;max-width:90vw;text-align:center}
 #toast.show{opacity:1;transform:translateX(-50%)}
+
+/* wide screens (desktop): keep things a comfortable width */
+@media (min-width:900px){
+  #view{max-width:860px;margin:0 auto}
+  .tiles{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .mix{grid-column:1/-1}
+  #mini{left:50%;right:auto;width:min(860px,calc(100% - 16px));transform:translateX(-50%)}
+  #nav{max-width:860px;margin:0 auto}
+  #player{align-items:center}
+  #player>*{width:100%;max-width:560px}
+  #art{width:min(100%,52vh);max-height:none}
+  #queue{margin:10px 0 0}
+  .panel{left:50%;right:auto;width:min(560px,100%);transform:translateX(-50%);border-radius:16px 16px 0 0}
+  #toast{bottom:150px}
+}
