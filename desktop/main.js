@@ -13,6 +13,8 @@ try { autoUpdater = require('electron-updater').autoUpdater; } catch (e) {}
 app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling,MediaSessionService');
 
 if (!app.requestSingleInstanceLock()) { app.quit(); return; }
+// Matches the installer's shortcut so Windows shows Groove's own icon on the taskbar.
+app.setAppUserModelId('app.groove');
 
 // The player is served from a fixed local address so YouTube's player accepts it
 // and your library (saved in the browser storage of that address) stays put.
@@ -75,7 +77,7 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1100, height: 780, minWidth: 380, minHeight: 560,
     backgroundColor: '#0f0f12', title: 'Groove', autoHideMenuBar: true,
-    icon: path.join(__dirname, 'build', 'icon.png'),
+    icon: path.join(__dirname, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: false }
   });
   Menu.setApplicationMenu(null);
