@@ -655,8 +655,16 @@ function stamp() {
   }
   for (const p of S.playlists) {
     if (!p.c) p.c = now;
+    p.log = p.log || {};
+    for (const id of p.ids) if (!p.log[id]) p.log[id] = [true, 1];
     if (!snap) { p.mt = p.mt || 1; continue; }
-    if (snap.pl[p.id] !== plSig(p)) { p.mt = now; changed = true; }
+    const prev = snap.pl[p.id];
+    if (prev !== plSig(p)) {
+      p.mt = now; changed = true;
+      const before = new Set(prev ? JSON.parse(prev)[1] : []), after = new Set(p.ids);
+      for (const id of after) if (!before.has(id)) p.log[id] = [true, now];
+      for (const id of before) if (!after.has(id)) p.log[id] = [false, now];
+    }
   }
   if (snap) for (const id in snap.pl) if (!S.playlists.some(p => p.id === id)) { L.plDel[id] = now; changed = true; }
   if (!snap) { if (S.settings.apiKey && !L.settingsAt) L.settingsAt = 1; }
@@ -787,13 +795,12 @@ const VIEWS = {
       <li>Or share a song from the YouTube app to Groove, or paste a link in Search.</li>
       <li>Got music files? Add them under Library → Downloads to play offline.</li></ol></div>` : ''}
     <div class="tiles">
-      <button class="tile mix" data-act="smartmix">${ic('sparkle', 26)}<b>Smart mix</b><small>Your likes and recent plays, smart shuffled with new songs that fit</small></button>
+      <button class="tile" data-act="smartmix">${tileArt('mixart', 'sparkle')}<b>Smart mix</b></button>
       <button class="tile" data-act="open" data-key="liked">${tileArt('liked', 'heart')}<b>Liked songs</b></button>
+      <button class="tile" data-act="open" data-key="history">${tileArt('hist', 'history')}<b>Recently played</b></button>
       <button class="tile" data-act="open" data-key="files">${tileArt('dlart', 'dl')}<b>Downloads</b></button>
-      ${S.playlists.slice(0, 6).map(p => `<button class="tile" data-act="open" data-key="pl:${esc(p.id)}">${plArt(p)}<b>${esc(p.name)}</b></button>`).join('')}
-    </div>
-    ${recent.length ? `<h3>Recently played</h3><div class="hscroll">${recent.map((t, i) => card(t, 'history', i)).join('')}</div>` : ''}
-    ${S.liked.length > 2 ? `<h3>From your likes</h3><div class="hscroll">${S.liked.slice(0, 15).map(T).filter(Boolean).map((t, i) => card(t, 'liked', i)).join('')}</div>` : ''}`;
+      ${S.playlists.map(p => `<button class="tile" data-act="open" data-key="pl:${esc(p.id)}">${plArt(p)}<b>${esc(p.name)}</b></button>`).join('')}
+    </div>`;
   },
   search() {
     const hasKey = !!S.settings.apiKey;

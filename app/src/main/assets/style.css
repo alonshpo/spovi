@@ -38,6 +38,7 @@ a{color:var(--acc)}
 .liked{background:linear-gradient(135deg,#ff4f6d,#6a2bd1)}
 .dlart{background:linear-gradient(135deg,#ffb648,#d9480f)}
 .hist{background:linear-gradient(135deg,#3dd6c6,#1b4f72)}
+.mixart{background:linear-gradient(135deg,var(--acc),#5e1d8f)}
 
 /* rows */
 .list{padding:6px 0}

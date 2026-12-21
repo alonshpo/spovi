@@ -14,9 +14,21 @@
     for (const k in a.tracks || {}) if (b.tracks && b.tracks[k] && !b.tracks[k].vid && a.tracks[k].vid) tracks[k] = a.tracks[k];
     const plDel = Object.assign({}, a.plDel);
     for (const k in b.plDel || {}) plDel[k] = Math.max(plDel[k] || 0, b.plDel[k]);
+    // Playlists merge song by song: each song added or removed carries its own time,
+    // so songs added to the same playlist on two devices are all kept.
     const playlists = {};
-    for (const src of [a.playlists || {}, b.playlists || {}]) {
-      for (const k in src) { const p = src[k]; if (!playlists[k] || (p.mt || 0) > (playlists[k].mt || 0)) playlists[k] = p; }
+    const pa = a.playlists || {}, pb = b.playlists || {};
+    for (const k of new Set([...Object.keys(pa), ...Object.keys(pb)])) {
+      const x = pa[k], y = pb[k];
+      if (!x || !y) { playlists[k] = x || y; continue; }
+      const newer = (y.mt || 0) > (x.mt || 0) ? y : x, older = newer === x ? y : x;
+      const log = mergeLog(x.log, y.log);
+      const keep = id => !log[id] || log[id][0];
+      const ids = newer.ids.filter(keep), seen = new Set(ids);
+      for (const id of older.ids) if (!seen.has(id) && keep(id)) { ids.push(id); seen.add(id); }
+      let mt = Math.max(x.mt || 0, y.mt || 0);
+      if (ids.length !== newer.ids.length || ids.some((id, i) => id !== newer.ids[i])) mt += 1;
+      playlists[k] = Object.assign({}, newer, { ids, log, mt });
     }
     for (const k in playlists) if ((plDel[k] || 0) >= (playlists[k].mt || 0)) delete playlists[k];
     const aSet = (a.settingsAt || 0) >= (b.settingsAt || 0);
