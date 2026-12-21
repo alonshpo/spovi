@@ -81,7 +81,11 @@ function createWindow() {
   Menu.setApplicationMenu(null);
   win.loadURL(ORIGIN + '/index.html');
   // Links open in your normal browser.
-  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  // Middle-click (background tab) opens nothing; a normal click on a YouTube link opens your browser.
+  win.webContents.setWindowOpenHandler(({ url, disposition }) => {
+    if (disposition !== 'background-tab' && /^https?:/.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(ORIGIN)) { e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url); } });
   win.on('closed', () => { win = null; });
 }

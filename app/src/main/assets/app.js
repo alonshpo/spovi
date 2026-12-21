@@ -683,7 +683,7 @@ const VIEWS = {
     else if (search.ids.length) body = `<div class="list">${search.ids.map(T).filter(Boolean).map((t, i) => row(t, 'search', i)).join('')}</div>`;
     else body = `<div class="empty"><b>Find something to play</b>${hasKey ? 'Search for a song or artist, or paste a YouTube link.' : 'Paste a YouTube link — or add your YouTube key in Settings to search.'}</div>`;
     return `<header class="top"><h1>Search</h1></header>
-    <form class="sform" id="sform"><input id="sq" type="search" placeholder="${hasKey ? 'Songs, artists, or a YouTube link' : 'Paste a YouTube link'}" value="${esc(search.q)}" autocomplete="off" enterkeyhint="search"><button aria-label="Search">${ic('search')}</button></form>
+    <form class="sform" id="sform"><input id="sq" type="search" placeholder="${hasKey ? 'Songs, artists, or a YouTube song or playlist link' : 'Paste a YouTube link'}" value="${esc(search.q)}" autocomplete="off" enterkeyhint="search"><button aria-label="Search">${ic('search')}</button></form>
     ${body}`;
   },
   library() {
@@ -695,6 +695,7 @@ const VIEWS = {
       <button class="row" data-act="open" data-key="history">${tileArt('hist', 'history')}<span class="rt"><b>Recently played</b><small>${S.history.length} songs</small></span></button>
       ${S.playlists.map(p => `<button class="row" data-act="open" data-key="pl:${esc(p.id)}">${plArt(p)}<span class="rt"><b>${esc(p.name)}</b><small>Playlist · ${p.ids.length} songs</small></span></button>`).join('')}
       <button class="row" data-act="newpl"><span class="art gen" style="--h:0;background:var(--s2)">${ic('add', 26)}</span><span class="rt"><b>New playlist</b></span></button>
+      <button class="row" data-act="importpl"><span class="art gen" style="--h:0;background:var(--s2)">${ic('link', 26)}</span><span class="rt"><b>Copy a playlist from YouTube</b><small>Paste its link</small></span></button>
     </div>`;
   },
   list(v) {
@@ -843,19 +844,90 @@ async function doSearch(q) {
   q = q.trim(); if (!q) return;
   if (view.name !== 'search') tab('search');
   search.q = q; search.err = '';
-  const vid = parseVid(q);
-  if (vid) { const t = mkYt(vid); search.ids = [t.id]; render(); playContext([t.id], 0, { type: 'link', name: 'Shared link' }); return; }
+  const vid = parseVid(q), list = parseList(q);
+  const playVid = () => { const t = mkYt(vid); search.ids = [t.id]; render(); playContext([t.id], 0, { type: 'link', name: 'Shared link' }); };
+  if (list && !/^RD/.test(list)) { if (vid) linkChoice(vid, list, playVid); else importPlaylist(list); return; }
+  if (vid) { playVid(); return; }
   search.loading = true; render();
   try { search.ids = (await ytSearch(q)).map(t => t.id); }
   catch (e) { search.ids = []; search.err = e.message === 'nokey' ? 'nokey' : e.message; }
   search.loading = false; render();
 }
 function handleShared(text) {
-  const vid = parseVid(text);
+  const vid = parseVid(text), list = parseList(text);
+  if (list && !/^RD/.test(list) && !vid) { importPlaylist(list); return; }
   if (!vid) { toast("That share didn't include a YouTube link"); return; }
   const t = mkYt(vid);
   if (cur) { addToQueue(t.id, true); toast('Playing next — tap ⋮ to like or add it to a playlist'); }
   else { playContext([t.id], 0, { type: 'link', name: 'Shared from YouTube' }); openPlayer(); }
+}
+
+/* ================= import a YouTube playlist ================= */
+// Reading playlists uses YouTube's separate 10,000-a-day allowance, not your 100 searches.
+const parseList = s => { const m = String(s || '').match(/[?&]list=([\w-]+)/); return m ? m[1] : null; };
+async function ytApi(path, params) {
+  const k = S.settings.apiKey.trim();
+  if (!k) throw new Error('nokey');
+  const r = await fetch(`https://www.googleapis.com/youtube/v3/${path}?` + new URLSearchParams(Object.assign({}, params, { key: k })));
+  const j = await r.json();
+  if (j.error) throw new Error(j.error.errors?.[0]?.reason || j.error.message || 'error');
+  return j;
+}
+let importing = false;
+async function importPlaylist(listId) {
+  if (importing) return;
+  if (!S.settings.apiKey) { toast('Add your YouTube key in Settings first'); tab('settings'); return; }
+  if (/^(RD|LL|WL|LM|UL)/.test(listId)) {
+    toast("YouTube mixes and Liked videos can't be copied. Save them into a normal playlist on YouTube first."); return;
+  }
+  importing = true;
+  toast('Copying playlist from YouTube…');
+  try {
+    const info = await ytApi('playlists', { part: 'snippet', id: listId, maxResults: 1 });
+    const pl = info.items && info.items[0];
+    if (!pl) throw new Error('notfound');
+    const ids = [];
+    let page = '';
+    do {
+      const j = await ytApi('playlistItems', Object.assign({ part: 'snippet', playlistId: listId, maxResults: 50 }, page ? { pageToken: page } : {}));
+      for (const it of j.items || []) {
+        const sn = it.snippet || {}, vid = sn.resourceId && sn.resourceId.videoId;
+        if (!vid || /^(Private|Deleted) video$/i.test(sn.title || '')) continue;
+        const c = cleanTitle(sn.title, sn.videoOwnerChannelTitle);
+        const th = sn.thumbnails || {};
+        const t = mkYt(vid, c.title, c.artist, (th.high || th.medium || th.default || {}).url);
+        keep(t.id); ids.push(t.id);
+      }
+      page = j.nextPageToken || '';
+      if (page) toast(`Copying playlist… ${ids.length} songs so far`);
+    } while (page && ids.length < 3000);
+    if (!ids.length) { toast('That playlist has no playable songs'); return; }
+    const name = decode(pl.snippet.title || 'YouTube playlist');
+    const ex = S.playlists.find(p => p.yt === listId);
+    let p;
+    if (ex) { ex.ids = uniq(ids); ex.name = name; p = ex; }
+    else { p = { id: uid(), name, ids: uniq(ids), yt: listId }; S.playlists.push(p); }
+    saveNow();
+    toast(`${ex ? 'Updated' : 'Copied'} "${name}" — ${p.ids.length} songs`);
+    stack.length = 0; view = { name: 'library' }; go({ name: 'list', key: 'pl:' + p.id });
+  } catch (e) {
+    const m = e.message;
+    toast(m === 'notfound' || m === 'playlistNotFound' ? "Can't open that playlist. On YouTube, set it to Public or Unlisted, then try again."
+      : /quota/i.test(m) ? "YouTube's daily limit is used up. Try again after 10:00." : "Couldn't copy that playlist (" + m + ')');
+  } finally { importing = false; }
+}
+function importAsk() {
+  ask('Paste a YouTube playlist link', '', link => {
+    const id = parseList(link) || (/^(PL|OLAK5uy_|FL|UU)[\w-]+$/.test(link.trim()) ? link.trim() : null);
+    closeSheet();
+    if (id) importPlaylist(id); else toast("That isn't a playlist link — it should contain list=");
+  }, 'Copy playlist');
+}
+function linkChoice(vid, listId, how) {
+  menu('YouTube link', [
+    { label: 'Copy the whole playlist', icon: 'queue', fn: () => { closeSheet(); importPlaylist(listId); } },
+    { label: 'Just play this song', icon: 'play', fn: () => { closeSheet(); how(); } }
+  ]);
 }
 
 /* ================= events ================= */
@@ -889,9 +961,11 @@ document.addEventListener('click', e => {
     case 'sugno': rejectSuggestion(); break;
     case 'smartmix': smartMix(); break;
     case 'newpl': newPlaylist(); break;
+    case 'importpl': importAsk(); break;
     case 'plmore': {
       const p = S.playlists.find(x => x.id === d.key.slice(3)); if (!p) break;
       menu(p.name, [
+        ...(p.yt ? [{ label: 'Update from YouTube', icon: 'link', fn: () => { closeSheet(); importPlaylist(p.yt); } }] : []),
         { label: 'Rename', icon: 'edit', fn: () => ask('Rename playlist', p.name, n => { p.name = n.trim() || p.name; save(); closeSheet(); render(); }) },
         { label: 'Delete playlist', icon: 'trash', danger: true, fn: () => confirmSheet('Delete "' + p.name + '"?', 'The songs stay in your library.', 'Delete', () => { S.playlists = S.playlists.filter(x => x !== p); save(); app.back(); }) }
       ]);
@@ -926,6 +1000,13 @@ document.addEventListener('click', e => {
     }, 'Restore', true); break;
   }
 });
+document.addEventListener('auxclick', e => {
+  if (e.button !== 1) return;
+  e.preventDefault();
+  const r = e.target.closest('[data-tid]');
+  if (r) addToQueue(r.dataset.tid, false);
+});
+document.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
 document.addEventListener('submit', e => {
   e.preventDefault();
   const f = e.target;
