@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -28,6 +29,8 @@ import androidx.webkit.WebViewAssetLoader
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
 import kotlin.concurrent.thread
 
@@ -210,12 +213,99 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread { openExternal(Uri.parse(url)) }
         }
 
+        /** Fetches JSON from Deezer for smart shuffle (only api.deezer.com is allowed). */
+        @JavascriptInterface
+        fun httpGet(id: Int, url: String) {
+            val u = Uri.parse(url)
+            if (u.scheme != "https" || u.host != "api.deezer.com") {
+                deliver(id, false, "")
+                return
+            }
+            thread {
+                var ok = false
+                var body = ""
+                try {
+                    val c = URL(url).openConnection() as HttpURLConnection
+                    c.connectTimeout = 8000
+                    c.readTimeout = 10000
+                    c.setRequestProperty("Accept", "application/json")
+                    ok = c.responseCode in 200..299
+                    body = (if (ok) c.inputStream else c.errorStream)?.bufferedReader()?.use { r ->
+                        val sb = StringBuilder()
+                        val buf = CharArray(8192)
+                        while (sb.length < 2_000_000) {
+                            val n = r.read(buf)
+                            if (n < 0) break
+                            sb.append(buf, 0, n)
+                        }
+                        sb.toString()
+                    } ?: ""
+                    c.disconnect()
+                } catch (_: Exception) {
+                }
+                deliver(id, ok, body)
+            }
+        }
+
+        @JavascriptInterface
+        fun appVersion(): Int = BuildConfig.VERSION_CODE
+
+        @JavascriptInterface
+        fun checkUpdate() {
+            thread {
+                val r = try { Updater.latest() } catch (_: Exception) { null }
+                latestRelease = r
+                val info = JSONObject()
+                    .put("ok", r != null)
+                    .put("current", BuildConfig.VERSION_CODE)
+                    .put("latest", r?.build ?: 0)
+                    .put("available", r != null && r.build > BuildConfig.VERSION_CODE)
+                runOnUiThread { web.evaluateJavascript("window.app&&app.updateInfo($info)", null) }
+            }
+        }
+
+        @JavascriptInterface
+        fun installUpdate() {
+            val r = latestRelease ?: return
+            if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                runOnUiThread {
+                    js("app.updateFailed('Allow Groove to install apps, then come back and tap Install again')")
+                    try {
+                        startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                    } catch (_: ActivityNotFoundException) {
+                    }
+                }
+                return
+            }
+            thread {
+                try {
+                    val apk = Updater.download(this@MainActivity, r) { pct ->
+                        runOnUiThread { js("app.updateProgress($pct)") }
+                    }
+                    runOnUiThread {
+                        js("app.updateProgress(100)")
+                        Updater.install(this@MainActivity, apk)
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread { js("app.updateFailed('Download failed. Check your connection and try again')") }
+                }
+            }
+        }
+
         @JavascriptInterface
         fun takeShare(): String {
             val s = pendingShare
             pendingShare = ""
             return s
         }
+    }
+
+    @Volatile private var latestRelease: Updater.Release? = null
+
+    private fun js(code: String) = web.evaluateJavascript("window.app&&$code", null)
+
+    private fun deliver(id: Int, ok: Boolean, body: String) {
+        runOnUiThread { web.evaluateJavascript("window.app&&app.httpDone($id,$ok,${JSONObject.quote(body)})", null) }
     }
 
     override fun onDestroy() {

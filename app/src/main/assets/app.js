@@ -51,7 +51,7 @@ function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.ad
 /* ================= store ================= */
 const KEY = 'groove.v1';
 const defaults = () => ({ tracks: {}, liked: [], playlists: [], history: [], stats: {}, disliked: [], sug: {},
-  settings: { apiKey: '', adblock: true, smartEvery: 3, autoplay: true }, session: null });
+  settings: { apiKey: '', adblock: true, smartEvery: 3, autoplay: true, discovery: 1 }, session: null, badArtists: [], dz: { a: {}, top: {}, rel: {} }, quota: null });
 const S = (() => {
   try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && d.tracks) { const s = Object.assign(defaults(), d); s.settings = Object.assign(defaults().settings, d.settings); return s; } } catch (e) {}
   return defaults();
@@ -103,9 +103,13 @@ async function ytSearch(q, n = 20) {
   if (!k) throw new Error('nokey');
   const u = 'https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&videoCategoryId=10&maxResults=' + n +
     '&q=' + encodeURIComponent(q) + '&key=' + encodeURIComponent(k);
+  quota().used++; save();
   const r = await fetch(u);
   const j = await r.json();
-  if (j.error) throw new Error(j.error.message || 'Search failed');
+  if (j.error) {
+    if (/quota/i.test(JSON.stringify(j.error))) { quota().used = 100; save(); throw new Error("You've used today's 100 YouTube searches. They reset at 10:00 (Israel time)."); }
+    throw new Error(j.error.message || 'Search failed');
+  }
   return (j.items || []).filter(i => i.id && i.id.videoId).map(i => {
     const c = cleanTitle(i.snippet.title, i.snippet.channelTitle);
     const th = i.snippet.thumbnails || {};
@@ -242,11 +246,28 @@ function playContext(ids, startIdx, ctx, mode) {
   playAt(i);
   refreshSmart();
 }
-function playAt(i, start = 0, auto = true) {
+let resolveTok = 0;
+function playAt(i, start = 0, auto = true, explicit = false) {
   const it = Q.list[i];
   if (!it) return;
   const t = keep(it.id);
   if (!t) { Q.list.splice(i, 1); return playAt(i, start, auto); }
+  if (t.kind === 'yt' && !t.vid) {
+    // A discovered song: find its YouTube video now, right before it plays.
+    const tok = ++resolveTok;
+    Q.idx = i; cur = t; finished = true; listened = 0;
+    if (ytReady) try { yt.stopVideo(); } catch (e) {}
+    audio.pause(); setPlaying(false, true); updateNow();
+    resolveLazy(t, explicit || !!it.q).catch(() => false).then(ok => {
+      if (tok !== resolveTok || cur !== t) return;
+      if (ok) return playAt(i, start, auto, explicit);
+      Q.list.splice(i, 1);
+      if (explicit) toast(S.settings.apiKey ? "Out of YouTube searches for today — try again after 10:00" : 'Add your YouTube key in Settings to play this');
+      if (Q.list[i]) playAt(i, start, auto); else if (S.settings.autoplay && !explicit) moreLikeThis(8).then(m => m && Q.list[i] ? playAt(i) : endOfQueue()); else endOfQueue();
+    });
+    return;
+  }
+  resolveTok++;
   Q.idx = i; cur = t; listened = 0; finished = false;
   engineLoad(t, start, auto);
   if (auto) pushHistory(t.id);
@@ -337,45 +358,146 @@ function saveSession() {
   save();
 }
 
+/* ================= YouTube search budget ================= */
+// The free YouTube key allows 100 searches a day, reset at midnight Pacific time.
+// Discovery may use up to DISCOVERY_BUDGET of them, so some are always left for your own searches.
+const DISCOVERY_BUDGET = 75;
+const ptDay = () => { try { return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date()); } catch (e) { return new Date(Date.now() - 8 * 36e5).toISOString().slice(0, 10); } };
+function quota() { const d = ptDay(); if (!S.quota || S.quota.day !== d) S.quota = { day: d, used: 0 }; return S.quota; }
+const searchesLeft = () => Math.max(0, 100 - quota().used);
+const canDiscover = () => !!S.settings.apiKey && quota().used < DISCOVERY_BUDGET;
+
+/* ================= Deezer: similar artists and top songs (free, no key) ================= */
+const DAY = 864e5;
+const httpWait = {};
+let httpN = 0;
+function dz(path) {
+  const url = 'https://api.deezer.com' + path;
+  const p = A && A.httpGet
+    ? new Promise((res, rej) => {
+        const id = ++httpN; httpWait[id] = { res, rej }; A.httpGet(id, url);
+        setTimeout(() => { if (httpWait[id]) { delete httpWait[id]; rej(new Error('timeout')); } }, 12000);
+      }).then(t => JSON.parse(t))
+    : fetch(url).then(r => r.json());
+  return p.then(j => { if (j && j.error) throw new Error(j.error.message || 'Deezer error'); return j; });
+}
+const dzStore = () => (S.dz = S.dz || { a: {}, top: {}, rel: {} });
+function realName(k) { return Object.values(S.tracks).find(t => norm(t.artist) === k)?.artist || k; }
+async function dzArtist(k) {
+  const c = dzStore().a[k];
+  if (c && Date.now() - c.ts < 30 * DAY) return c.id;
+  const j = await dz('/search/artist?limit=3&q=' + encodeURIComponent(realName(k)));
+  const hit = (j.data || []).find(a => norm(a.name) === k) || (j.data || []).find(a => norm(a.name).includes(k) || k.includes(norm(a.name)));
+  S.dz.a[k] = { id: hit ? hit.id : 0, ts: Date.now() }; save();
+  return S.dz.a[k].id;
+}
+async function dzTop(id) {
+  const c = dzStore().top[id];
+  if (c && Date.now() - c.ts < 7 * DAY) return c.t;
+  const j = await dz(`/artist/${id}/top?limit=15`);
+  const t = (j.data || []).map(x => ({ dz: x.id, title: x.title_short || x.title, artist: x.artist?.name || '', thumb: x.album?.cover_medium || x.album?.cover || '' }));
+  S.dz.top[id] = { ts: Date.now(), t }; save();
+  return t;
+}
+async function dzRelated(id) {
+  const c = dzStore().rel[id];
+  if (c && Date.now() - c.ts < 14 * DAY) return c.a;
+  const j = await dz(`/artist/${id}/related?limit=25`);
+  const a = (j.data || []).map(x => ({ id: x.id, name: x.name }));
+  S.dz.rel[id] = { ts: Date.now(), a }; save();
+  return a;
+}
+function pruneDz() {
+  const st = dzStore(), now = Date.now();
+  for (const k in st.a) if (now - st.a[k].ts > 30 * DAY) delete st.a[k];
+  for (const k in st.top) if (now - st.top[k].ts > 7 * DAY) delete st.top[k];
+  for (const k in st.rel) if (now - st.rel[k].ts > 14 * DAY) delete st.rel[k];
+}
+// A song found on Deezer. It gets matched to a YouTube video only right before it plays.
+function lazyTrack(o) {
+  const id = 'dz:' + o.dz;
+  if (!T(id)) temp[id] = { id, kind: 'yt', vid: null, dz: o.dz, title: o.title, artist: o.artist, thumb: o.thumb };
+  return id;
+}
+async function resolveLazy(t, explicit) {
+  if (t.vid) return true;
+  if (!S.settings.apiKey) return false;
+  if (quota().used >= (explicit ? 100 : DISCOVERY_BUDGET)) return false;
+  const res = await ytSearch(t.artist + ' ' + t.title, 5);
+  const words = norm(t.title).split(' ').filter(w => w.length > 1);
+  const best = res.find(r => { const h = norm(r.title + ' ' + r.artist); return words.every(w => h.includes(w)); }) || res[0];
+  if (!best) return false;
+  t.vid = best.vid;
+  if (!t.thumb) t.thumb = best.thumb;
+  save();
+  return true;
+}
+
 /* ================= smart shuffle picks ================= */
 function topArtists(ids, n) {
   const c = {};
   for (const id of ids) { const a = art(id); if (a) c[a] = (c[a] || 0) + 1 + (isLiked(id) ? 1 : 0); }
   return Object.keys(c).sort((a, b) => c[b] - c[a] + (Math.random() - 0.5)).slice(0, n);
 }
-async function onlineFor(artist) {
-  const c = S.sug[artist];
-  if (c && Date.now() - c.ts < 5 * 864e5) return c.ids;
-  const realName = Object.values(S.tracks).find(t => norm(t.artist) === artist)?.artist || artist;
-  const res = await ytSearch(realName + ' songs', 15);
-  res.forEach(t => { if (!S.tracks[t.id]) S.tracks[t.id] = t; });
-  S.sug[artist] = { ts: Date.now(), ids: res.map(t => t.id) };
-  const keys = Object.keys(S.sug);
-  if (keys.length > 40) keys.sort((a, b) => S.sug[a].ts - S.sug[b].ts).slice(0, keys.length - 40).forEach(k => delete S.sug[k]);
-  save();
-  return S.sug[artist].ids;
+// Artists already in your library (likes, playlists, history, downloads).
+function knownArtists() {
+  const k = new Set();
+  // recent plays count only once you've listened to a song properly
+  const heard = S.history.slice(0, 200).filter(id => (S.stats[id]?.p || 0) > 0);
+  for (const id of [...S.liked, ...S.playlists.flatMap(p => p.ids), ...heard]) { const a = art(id); if (a) k.add(a); }
+  for (const t of files()) { const a = norm(t.artist); if (a) k.add(a); }
+  return k;
 }
-// Songs that fit a set: new songs from the same artists (online) mixed with fitting songs from your own library.
+let knownCache = null;
+const isNewArtist = id => { const a = art(id); return !!a && !(knownCache || (knownCache = knownArtists())).has(a); };
+const DISC = [0, 0.3, 0.6]; // share of picks from artists you don't know yet
+// Songs that fit a set: more from the same artists, songs from similar artists you haven't heard,
+// and fitting songs from your own library.
 async function suggestionsFor(ctxIds, want, exclude = []) {
+  knownCache = null;
   const inCtx = new Set([...ctxIds, ...exclude]);
-  const bad = new Set(S.disliked);
-  const titles = new Set(ctxIds.map(id => norm(T(id)?.title)));
-  const ok = id => { const t = T(id); return t && !inCtx.has(id) && !bad.has(id) && !titles.has(norm(t.title)) && (S.stats[id]?.s || 0) < 3; };
+  const bad = new Set(S.disliked), badArt = new Set(S.badArtists || []);
+  const key = id => norm(T(id)?.artist) + '|' + norm(T(id)?.title);
+  const have = new Set([...inCtx].map(key));
+  const ok = id => { const t = T(id); return t && !inCtx.has(id) && !bad.has(id) && !badArt.has(norm(t.artist)) && !have.has(key(id)) && (S.stats[id]?.s || 0) < 3; };
   const artists = topArtists(ctxIds, 5);
+  const known = knownArtists();
   const local = uniq([...S.liked, ...S.playlists.flatMap(p => p.ids), ...S.history, ...files().map(t => t.id)])
     .filter(ok)
     .map(id => ({ id, s: (artists.includes(art(id)) ? 3 : 0) + (isLiked(id) ? 1 : 0) + Math.min(S.stats[id]?.p || 0, 5) * 0.3 + Math.random() * 2.2 }))
     .sort((a, b) => b.s - a.s).map(x => x.id);
-  let online = [];
-  if (S.settings.apiKey && artists.length) {
-    for (const a of shuffleArr(artists).slice(0, 3)) {
-      try { online = online.concat(shuffleArr((await onlineFor(a)).filter(ok))); } catch (e) { break; }
-    }
-    online = shuffleArr(online);
+  const share = DISC[S.settings.discovery ?? 1] || 0;
+  let same = [], fresh = [];
+  if (canDiscover() && artists.length) {
+    await Promise.all(shuffleArr(artists).slice(0, 3).map(async a => {
+      try {
+        const id = await dzArtist(a); if (!id) return;
+        same = same.concat((await dzTop(id)).slice(0, 10).map(lazyTrack));
+        if (!share) return;
+        const rel = shuffleArr((await dzRelated(id)).filter(r => !known.has(norm(r.name)) && !badArt.has(norm(r.name)))).slice(0, 4);
+        for (const r of rel) {
+          const tops = (await dzTop(r.id)).slice(0, 5);
+          if (tops.length) fresh.push(lazyTrack(tops[Math.floor(Math.random() * tops.length)]));
+        }
+      } catch (e) {}
+    }));
   }
-  const out = [], seen = new Set();
-  for (let i = 0; out.length < want && (i < local.length || i < online.length); i++) {
-    for (const src of [online, local]) { const id = src[i]; if (id && !seen.has(id) && out.length < want) { seen.add(id); out.push(id); } }
+  // Out of searches or offline: fall back to YouTube results saved earlier.
+  if (!same.length) for (const a of artists) if (S.sug[a]) same = same.concat(S.sug[a].ids.filter(T));
+  same = shuffleArr(uniq(same)).filter(ok);
+  fresh = shuffleArr(uniq(fresh)).filter(ok);
+  const pool = [], seen = new Set();
+  for (let i = 0; i < Math.max(same.length, local.length); i++) for (const src of [same, local]) if (src[i]) pool.push(src[i]);
+  const nFresh = Math.min(fresh.length, Math.round(want * share));
+  const out = [];
+  let fi = 0, pi = 0;
+  // spread new-artist picks evenly (e.g. adventurous: about 3 in every 5 picks)
+  let slot = 0;
+  while (out.length < want && (fi < nFresh || pi < pool.length)) {
+    const due = Math.floor((slot + 1) * share) > Math.floor(slot * share); slot++;
+    const takeFresh = fi < nFresh && (pi >= pool.length || due);
+    const id = takeFresh ? fresh[fi++] : pool[pi++];
+    if (id && !seen.has(id)) { seen.add(id); out.push(id); }
   }
   return out;
 }
@@ -396,7 +518,7 @@ async function refreshSmart() {
   const out = []; let n = 0, k = 0;
   for (const x of rest) {
     out.push(x);
-    if (!x.q && ++n % every === 0 && k < picks.length) out.push({ id: picks[k++], sug: true, u: uid() });
+    if (!x.q && ++n % every === 0 && k < picks.length) { keep(picks[k]); out.push({ id: picks[k++], sug: true, u: uid() }); }
   }
   Q.list = h2.concat(out);
   saveSession(); renderQueue();
@@ -431,10 +553,11 @@ function acceptSuggestion() {
 }
 function rejectSuggestion() {
   if (!cur) return;
-  const id = cur.id;
+  const id = cur.id, a = norm(cur.artist), fresh = isNewArtist(id);
   if (!S.disliked.includes(id)) S.disliked.push(id);
+  if (fresh && a) { S.badArtists = uniq([...(S.badArtists || []), a]); Q.list = Q.list.filter((x, i) => i <= Q.idx || art(x.id) !== a); }
   Q.list = Q.list.filter((x, i) => i <= Q.idx || x.id !== id);
-  save(); toast("Got it — you won't get that one again");
+  save(); toast(fresh ? `Got it — no more ${cur.artist}` : "Got it — you won't get that one again");
   next(true);
 }
 
@@ -471,6 +594,27 @@ function deleteFile(id) {
     save(); render(); toast('Deleted');
   });
 }
+
+/* ================= app updates ================= */
+const upd = { checking: false, info: null, pct: -1, err: '' };
+function checkUpdate(manual) {
+  if (!A || !A.checkUpdate) { if (manual) toast('Updates work in the Android app'); return; }
+  upd.checking = true; upd.err = ''; upd.manual = manual;
+  if (view.name === 'settings') render();
+  A.checkUpdate();
+}
+function updateBox() {
+  const cur = A?.appVersion ? A.appVersion() : 0;
+  const i = upd.info;
+  let line = `You have build ${cur || '—'}.`, btn = `<button class="btn ghost" data-act="checkupd">Check for updates</button>`;
+  if (upd.checking) { line += ' Checking…'; btn = ''; }
+  else if (upd.pct >= 0) { line = `Downloading build ${i?.latest}… ${upd.pct}%`; btn = ''; }
+  else if (i && !i.ok) line += " Couldn't reach the updates page. It only works if the spovi repository on GitHub is public.";
+  else if (i && i.available) { line = `Build ${i.latest} is ready (you have ${cur}).`; btn = `<button class="btn" data-act="installupd">Download and install</button>`; }
+  else if (i) line += " That's the newest.";
+  return `<div class="box" id="updbox"><h4>App updates</h4><p>${line}</p>${upd.err ? `<p style="color:var(--acc)">${esc(upd.err)}</p>` : ''}<div class="btns">${btn}</div></div>`;
+}
+function refreshUpdUI() { const b = $('#updbox'); if (b) b.outerHTML = updateBox(); const h = $('#updbanner'); if (h) h.hidden = !(upd.info && upd.info.available); }
 
 /* ================= views ================= */
 let view = { name: 'home' };
@@ -516,6 +660,7 @@ const VIEWS = {
     const recent = S.history.slice(0, 15).map(T).filter(Boolean);
     const newbie = !S.liked.length && !recent.length && !files().length;
     return `<header class="top"><h1 class="grow">${greet}</h1><button class="ib" data-act="tab" data-v="settings" aria-label="Settings">${ic('gear')}</button></header>
+    <div class="box" id="updbanner"${upd.info && upd.info.available ? '' : ' hidden'}><h4>A new version of Groove is ready</h4><div class="btns"><button class="btn" data-act="installupd">Update now</button></div></div>
     ${newbie ? `<div class="box"><h4>Let's get some music in</h4>
       <ol><li>Add your free YouTube key in <a href="#" data-act="tab" data-v="settings">Settings</a> to search any song.</li>
       <li>Or share a song from the YouTube app to Groove, or paste a link in Search.</li>
@@ -586,12 +731,16 @@ const VIEWS = {
     <div class="box"><h4>Playback</h4>
       ${sw('adblock', 'Block ads', 'Blocks known ad and tracking servers, like a browser blocker. Catches many YouTube ads, not all.')}
       ${sw('autoplay', 'Keep playing', 'When your queue ends, carry on with songs that fit.')}
+      <div class="field"><label for="disc">Discover new artists</label>
+      <select id="disc">${['Familiar — only artists I know', 'Balanced — some new artists', 'Adventurous — lots of new artists'].map((l, n) => `<option value="${n}"${(s.discovery ?? 1) === n ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="field"><label for="every">Smart shuffle adds a new pick</label>
       <select id="every">${[2, 3, 4, 5].map(n => `<option value="${n}"${+s.smartEvery === n ? ' selected' : ''}>After every ${n} songs</option>`).join('')}</select></div>
     </div>
     <div class="box"><h4>Smart shuffle learns from you</h4>
-      <p>${Object.keys(S.stats).length} songs tracked · ${S.disliked.length} marked "not for me".</p>
+      <p>${Object.keys(S.stats).length} songs tracked · ${S.disliked.length} marked "not for me" · ${(S.badArtists || []).length} artists hidden.</p>
+      <p>YouTube searches left today: <b>${searchesLeft()} of 100</b>. New-artist discovery stops at ${100 - DISCOVERY_BUDGET} left so you can still search; it then uses your library and saved picks. Resets at 10:00 Israel time.</p>
       <div class="btns"><button class="btn ghost" data-act="resetlearn">Reset what it learned</button></div></div>
+    ${updateBox()}
     <div class="box"><h4>Backup</h4><p>Copies your likes, playlists and settings as text. Music files aren't included.</p>
       <div class="btns"><button class="btn ghost" data-act="backup">Copy backup</button><button class="btn ghost" data-act="restore">Restore backup</button></div></div>
     <p class="empty" style="font-size:13px">Groove plays YouTube through YouTube's official player.</p>`;
@@ -627,6 +776,8 @@ function updateNow() {
   updateLikeCur();
   const it = curItem();
   $('#sugBar').hidden = !(it && it.sug);
+  knownCache = null;
+  $('#sugTxt').textContent = it && it.sug && isNewArtist(it.id) ? 'New artist for you' : 'Picked by smart shuffle';
   $('#sugIc').innerHTML = ic('sparkle', 16);
   const tgt = sugTarget(); $('#sugAdd').textContent = tgt ? 'Add to ' + tgt.name : 'Like it';
   const sb = $('#bShuf'); sb.innerHTML = ic(Q.shuffle === 'smart' ? 'sparkle' : 'shuffle');
@@ -647,8 +798,9 @@ function drawProgress() {
 function renderQueue() {
   const el = $('#queue');
   if (el.hidden) return;
+  knownCache = null;
   const up = Q.list.slice(Q.idx + 1, Q.idx + 61);
-  const item = (x, i) => { const t = T(x.id); if (!t) return ''; return `<div class="row" data-act="qplay" data-i="${Q.idx + 1 + i}">${artHTML(t)}<span class="rt"><b>${esc(t.title)}</b><small>${x.sug ? `<i class="badge sug">${ic('sparkle', 11)}</i>Smart pick · ` : x.q ? 'Queued by you · ' : ''}${esc(t.artist || '')}</small></span><button class="ib" data-act="qdel" data-u="${x.u}" aria-label="Remove">${ic('close', 20)}</button></div>`; };
+  const item = (x, i) => { const t = T(x.id); if (!t) return ''; return `<div class="row" data-act="qplay" data-i="${Q.idx + 1 + i}">${artHTML(t)}<span class="rt"><b>${esc(t.title)}</b><small>${x.sug ? `<i class="badge sug">${ic('sparkle', 11)}</i>${isNewArtist(x.id) ? 'New artist' : 'Smart pick'} · ` : x.q ? 'Queued by you · ' : ''}${esc(t.artist || '')}</small></span><button class="ib" data-act="qdel" data-u="${x.u}" aria-label="Remove">${ic('close', 20)}</button></div>`; };
   el.innerHTML = up.length ? `<h5>Up next${Q.shuffle === 'smart' ? ' · smart picks marked ✦' : ''}</h5>${up.map(item).join('')}` : `<div class="empty">Nothing queued after this song.</div>`;
 }
 function openPlayer() { $('#player').classList.add('open'); $('#player').setAttribute('aria-hidden', 'false'); }
@@ -680,7 +832,7 @@ function trackMenu(id, key) {
   ];
   if (key && key.startsWith('pl:')) items.push({ label: 'Remove from this playlist', icon: 'close', fn: () => { const p = S.playlists.find(x => x.id === key.slice(3)); if (p) p.ids = p.ids.filter(x => x !== id); save(); closeSheet(); render(); } });
   if (t.artist && S.settings.apiKey) items.push({ label: 'More by ' + t.artist, icon: 'person', fn: () => { closeSheet(); closePlayer(); doSearch(t.artist); } });
-  if (t.kind === 'yt') items.push({ label: 'Open in YouTube', icon: 'open', fn: () => { closeSheet(); A ? A.openUrl('https://www.youtube.com/watch?v=' + t.vid) : open('https://www.youtube.com/watch?v=' + t.vid); } });
+  if (t.kind === 'yt' && t.vid) items.push({ label: 'Open in YouTube', icon: 'open', fn: () => { closeSheet(); A ? A.openUrl('https://www.youtube.com/watch?v=' + t.vid) : open('https://www.youtube.com/watch?v=' + t.vid); } });
   if (t.kind === 'file') items.push({ label: 'Delete from phone', icon: 'trash', danger: true, fn: () => deleteFile(id) });
   items.push({ label: 'Not for me', icon: 'block', fn: () => { if (!S.disliked.includes(id)) S.disliked.push(id); S.liked = S.liked.filter(x => x !== id); save(); closeSheet(); toast("Smart shuffle won't pick this one"); refreshHearts(); } });
   menu(t.title, items, t.artist);
@@ -731,7 +883,7 @@ document.addEventListener('click', e => {
     case 'openplayer': openPlayer(); break;
     case 'closeplayer': closePlayer(); break;
     case 'queue': { const q = $('#queue'); q.hidden = !q.hidden; $('#bQueue').textContent = q.hidden ? 'Up next' : 'Hide queue'; renderQueue(); break; }
-    case 'qplay': finishCurrent('skip'); playAt(+d.i); break;
+    case 'qplay': finishCurrent('skip'); playAt(+d.i, 0, true, true); break;
     case 'qdel': e.stopPropagation(); removeFromQueue(d.u); break;
     case 'sugadd': acceptSuggestion(); break;
     case 'sugno': rejectSuggestion(); break;
@@ -748,6 +900,8 @@ document.addEventListener('click', e => {
     case 'import': if (A) A.importFiles(); else toast('Adding files works in the Android app'); break;
     case 'mi': { const fn = sheetFns[+d.i]; fn && fn(); break; }
     case 'closesheet': closeSheet(); break;
+    case 'checkupd': checkUpdate(true); break;
+    case 'installupd': if (A && A.installUpdate) { upd.err = ''; upd.pct = 0; if (view.name !== 'settings') tab('settings'); else refreshUpdUI(); A.installUpdate(); } break;
     case 'ext': A ? A.openUrl(el.href) : open(el.href); break;
     case 'setbool': {
       S.settings[d.k] = !S.settings[d.k]; save();
@@ -755,7 +909,7 @@ document.addEventListener('click', e => {
       render(); break;
     }
     case 'testkey': ytSearch('music', 1).then(() => toast('Your key works')).catch(er => toast(er.message === 'nokey' ? 'Add a key first' : 'Key problem: ' + er.message)); break;
-    case 'resetlearn': confirmSheet('Reset smart shuffle?', 'Clears skips, play counts and "not for me" picks.', 'Reset', () => { S.stats = {}; S.disliked = []; S.sug = {}; save(); render(); toast('Smart shuffle starts fresh'); }); break;
+    case 'resetlearn': confirmSheet('Reset smart shuffle?', 'Clears skips, play counts and "not for me" picks.', 'Reset', () => { S.stats = {}; S.disliked = []; S.sug = {}; S.badArtists = []; save(); render(); toast('Smart shuffle starts fresh'); }); break;
     case 'backup': {
       const txt = JSON.stringify(Object.assign({}, S, { session: null, settings: Object.assign({}, S.settings, { apiKey: '' }) }));
       if (A) { A.copy(txt); toast('Backup copied — paste it somewhere safe'); }
@@ -780,6 +934,7 @@ document.addEventListener('submit', e => {
   else if (f.id === 'askf') { const fn = sheetFns[0]; const v = $('#askIn').value; if (fn) fn(v); }
 });
 document.addEventListener('change', e => {
+  if (e.target.id === 'disc') { S.settings.discovery = +e.target.value; save(); refreshSmart(); toast('Saved'); }
   if (e.target.id === 'every') { S.settings.smartEvery = +e.target.value; save(); refreshSmart(); toast('Saved'); }
 });
 const seek = $('#seek');
@@ -813,7 +968,16 @@ window.app = {
     saveNow(); toast(`Added ${list.length} song${list.length > 1 ? 's' : ''} to Downloads`);
     if (view.name === 'list' && view.key === 'files') render(); else go({ name: 'list', key: 'files' });
   },
-  shared: handleShared
+  shared: handleShared,
+  updateInfo(i) {
+    upd.checking = false; upd.info = i; S.updChecked = Date.now(); save();
+    if (upd.manual && i.ok && !i.available) toast("You're on the newest version");
+    if (!upd.manual && i.available) toast('A Groove update is ready — see Home');
+    refreshUpdUI();
+  },
+  updateProgress(p) { upd.pct = p; refreshUpdUI(); if (p >= 100) setTimeout(() => { upd.pct = -1; refreshUpdUI(); }, 1500); },
+  updateFailed(msg) { upd.pct = -1; upd.err = msg; refreshUpdUI(); toast(msg); },
+  httpDone(id, ok, text) { const w = httpWait[id]; if (!w) return; delete httpWait[id]; ok ? w.res(text) : w.rej(new Error('network')); }
 };
 
 /* ================= boot ================= */
@@ -823,6 +987,8 @@ $('#pClose').innerHTML = ic('down', 30); $('#pMore').innerHTML = ic('more');
 $('#bPrev').innerHTML = ic('prev'); $('#bNext').innerHTML = ic('next');
 $('#miniLike').innerHTML = ic('heartO'); setPlaying(false, true);
 A?.setAdblock(!!S.settings.adblock);
+pruneDz();
+if (!S.updChecked || Date.now() - S.updChecked > 20 * 36e5) setTimeout(() => checkUpdate(false), 4000);
 
 const sess = S.session;
 if (sess && sess.list && sess.list.length && T(sess.list[sess.idx]?.id)) {

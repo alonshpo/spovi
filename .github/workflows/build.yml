@@ -20,6 +20,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.14.3"
+      - name: Load signing key
+        env:
+          KS: ${{ secrets.KEYSTORE_B64 }}
+          KP: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/groove.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/groove.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASS=$KP" >> "$GITHUB_ENV"
+            echo "Signing with the saved key"
+          else
+            echo "No saved key: using a throwaway debug key"
+          fi
       - name: Build
         run: gradle assembleRelease --no-daemon
       - name: Name the APK
@@ -31,6 +44,6 @@ jobs:
           name: Groove build ${{ github.run_number }}
           body: |
             Tap **Groove.apk** below to download and install.
-            To install a newer build, uninstall the old one first (back up your library in Settings → Copy backup).
+            Or update from inside Groove: Settings → App updates.
           files: Groove.apk
           make_latest: true

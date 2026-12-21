@@ -10,6 +10,9 @@ A Spotify-style music player for Android that streams songs from YouTube, with s
   - keeps the same artist from playing twice in a row
   - plays songs you like more often, and pushes back songs you just heard
   - learns from your skips: songs you keep skipping come up less, and stop being suggested
+- **Discover new artists.** Smart shuffle uses Deezer's free "similar artists" data to mix in songs by artists you haven't heard, tagged "New artist". You can set it to Familiar, Balanced or Adventurous in Settings. Tap "Not for me" on a new artist and they won't come up again.
+- **Saves your search quota.** Discovered songs are only looked up on YouTube right before they play. Discovery stops at 25 searches left each day, so you can still search, and then falls back to your library.
+- **In-app updates.** Settings → App updates. This needs the GitHub repository to be public and a saved signing key (`KEYSTORE_B64` and `KEYSTORE_PASS` repository secrets).
 - **Keep playing.** When the queue runs out, it carries on with similar songs. You can turn this off in Settings.
 - **Downloads.** Library → Downloads → Add files copies music files from your phone into Groove so they play offline.
 - **Ad blocking.** Blocks known ad and tracking servers, the way browser ad blockers do. YouTube serves some ads from its own servers, so this catches many ads but not all. You can turn it off in Settings.
