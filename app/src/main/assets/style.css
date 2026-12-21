@@ -240,3 +240,21 @@ button:active:not(:disabled){transform:scale(.93)}
 @keyframes rowIn{from{opacity:0;transform:translateX(18px)}}
 #qlist.sorting .qrow{transition:transform .15s ease}
 #qlist .qrow.dragging{transition:none;position:relative;z-index:2;background:var(--s2);border-radius:8px;box-shadow:0 10px 30px #000a}
+
+/* songs: hand cursor and a small play icon on the picture when you hover */
+.row[data-act],.card,.tile{cursor:pointer}
+.row[data-act] .art,.card .art{position:relative}
+@media (hover:hover){
+  .row[data-act] .art::after,.card .art::after{content:"";position:absolute;inset:0;border-radius:inherit;background:#000c url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='white' d='M8 5v14l11-7z'/%3E%3C/svg%3E") center/46% no-repeat;opacity:0;transform:scale(.85);transition:opacity .15s,transform .15s}
+  .card .art::after{background-size:30%}
+  .row[data-act]:hover .art::after,.card:hover .art::after{opacity:1;transform:none}
+  .playing .row.now[data-act]:hover .art::after{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='white' d='M7 6h3v12H7zm7 0h3v12h-3z'/%3E%3C/svg%3E")}
+  .grip{cursor:grab}
+}
+
+/* search inside a playlist */
+.lsearch{display:flex;align-items:center;gap:8px;margin:0 16px 6px;padding:0 14px;background:var(--s2);border-radius:22px;color:var(--mut);border:1px solid transparent;transition:border-color .15s}
+.lsearch:focus-within{border-color:var(--acc)}
+.lsearch input{background:none;border:0;padding:11px 0;flex:1}
+.lsearch input:focus{border:0}
+.row[hidden]{display:none}

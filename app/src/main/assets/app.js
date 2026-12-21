@@ -215,6 +215,7 @@ audio.addEventListener('error', () => { if (cur && !isYt() && audio.src) { toast
 
 function setPlaying(p, silent) {
   playing = p;
+  document.body.classList.toggle('playing', p);
   const icon = ic(p ? 'pause' : 'play');
   $('#bPlay').innerHTML = icon; $('#miniPlay').innerHTML = icon;
   $('#bPlay').setAttribute('aria-label', p ? 'Pause' : 'Play');
@@ -846,7 +847,8 @@ const VIEWS = {
         ${ids.length ? `<button class="sbtn" data-act="ctxsmart" data-key="${esc(v.key)}">${ic('sparkle', 18)}Smart shuffle</button>
         <button class="pbtn" data-act="ctxplay" data-key="${esc(v.key)}" aria-label="Play">${ic('play', 30)}</button>` : ''}
       </div></div>
-    ${ids.length ? `<div class="list">${ids.map((id, i) => row(T(id), v.key, i)).join('')}</div>` : empty}`;
+    ${ids.length > 1 ? `<div class="lsearch">${ic('search', 18)}<input id="lfilter" type="search" placeholder="Search in ${esc(info.name)}" value="${esc(v.q || '')}" autocomplete="off" enterkeyhint="search"></div>` : ''}
+    ${ids.length ? `<div class="list" id="tlist">${ids.map((id, i) => row(T(id), v.key, i)).join('')}</div><div class="empty" id="nomatch" hidden>No songs match.</div>` : empty}`;
   },
   settings() {
     const s = S.settings;
@@ -900,6 +902,7 @@ function render() {
       { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)' });
   }
   pageAnim = '';
+  if (view.name === 'list' && view.q) filterList(view.q);
   const root = view.name === 'list' ? (stack.find(v => v.name !== 'list')?.name || 'library') : view.name;
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.v === root));
 }
@@ -1182,7 +1185,7 @@ document.addEventListener('click', e => {
     case 'tab': tab(d.v); break;
     case 'back': app.back(); break;
     case 'open': go({ name: 'list', key: d.key }); break;
-    case 'playrow': { const ids = ctxIds(d.key); playContext(ids, +d.i, ctxInfo(d.key)); break; }
+    case 'playrow': { const ids = ctxIds(d.key); if (cur && ids[+d.i] === cur.id) { togglePlay(); break; } playContext(ids, +d.i, ctxInfo(d.key)); break; }
     case 'ctxplay': playContext(ctxIds(d.key), Q.shuffle === 'off' ? 0 : null, ctxInfo(d.key)); break;
     case 'ctxsmart': playContext(ctxIds(d.key), null, ctxInfo(d.key), 'smart'); openPlayer(); break;
     case 'like': toggleLike(d.id); break;
@@ -1266,6 +1269,28 @@ document.addEventListener('submit', e => {
   }
   else if (f.id === 'keyf') { S.settings.apiKey = $('#apikey').value.trim(); saveNow(); toast(S.settings.apiKey ? 'Key saved' : 'Key removed'); render(); }
   else if (f.id === 'askf') { const fn = sheetFns[0]; const v = $('#askIn').value; if (fn) fn(v); }
+});
+function filterList(q) {
+  const words = norm(q).split(' ').filter(Boolean);
+  let shown = 0;
+  document.querySelectorAll('#tlist .row').forEach(r => {
+    const t = T(r.dataset.tid), hay = norm((t?.title || '') + ' ' + (t?.artist || ''));
+    const ok = words.every(w => hay.includes(w));
+    r.hidden = !ok; if (ok) shown++;
+  });
+  const nm = $('#nomatch'); if (nm) nm.hidden = shown > 0 || !words.length;
+}
+document.addEventListener('input', e => {
+  if (e.target.id === 'lfilter') { view.q = e.target.value; filterList(view.q); }
+});
+// Ctrl+F (or Cmd+F) jumps to the search box on a playlist, or to Search
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+    e.preventDefault();
+    const f = $('#lfilter') || $('#sq');
+    if (f) { f.focus(); f.select(); } else tab('search');
+  }
+  if (e.key === 'Escape' && e.target.id === 'lfilter') { e.target.value = ''; view.q = ''; filterList(''); }
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'disc') { S.settings.discovery = +e.target.value; save(); refreshSmart(); toast('Saved'); }
