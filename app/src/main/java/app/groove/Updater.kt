@@ -9,11 +9,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Checks this app's GitHub Releases page for a newer build, downloads it,
+ * Checks Spovi's GitHub Releases page for a newer build, downloads it,
  * and hands it to Android's installer.
  */
 object Updater {
-    private const val ASSET = "Groove.apk"
+    private const val ASSET = "Spovi.apk"
 
     data class Release(val build: Int, val name: String, val url: String, val size: Long)
 
@@ -22,7 +22,7 @@ object Updater {
             connectTimeout = 10000
             readTimeout = 20000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "Groove-Android")
+            setRequestProperty("User-Agent", "Spovi-Android")
         }
 
     /** Latest release, or null if it can't be read (offline, or the repository is private). */
@@ -50,7 +50,7 @@ object Updater {
     fun download(ctx: Context, r: Release, progress: (Int) -> Unit): File {
         val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
-        val out = File(dir, "Groove-${r.build}.apk")
+        val out = File(dir, "Spovi-${r.build}.apk")
         val c = open(r.url)
         try {
             if (c.responseCode != 200) throw IllegalStateException("HTTP ${c.responseCode}")

@@ -181,7 +181,7 @@ function onYtState(e) {
   else if (s === 0) { setPlaying(false); next(false); }
 }
 // Some uploads (often a label's official video) are blocked from playing outside YouTube.
-// Then Groove looks for another upload of the same song and remembers it.
+// Then Spovi looks for another upload of the same song and remembers it.
 const altTries = {};
 async function findAlt(t) {
   const bad = new Set(t.badVids || []); bad.add(t.vid); t.badVids = [...bad].slice(-10);
@@ -214,7 +214,7 @@ async function onYtError(e) {
   }
   errRun++;
   toast(![100, 101, 150].includes(code) ? "Couldn't play that one — skipping"
-    : !S.settings.apiKey ? 'Blocked outside YouTube — add your YouTube key in Settings so Groove can find another version'
+    : !S.settings.apiKey ? 'Blocked outside YouTube — add your YouTube key in Settings so Spovi can find another version'
     : !searchesLeft() ? "Blocked outside YouTube, and today's searches are used up — skipping"
     : "Couldn't find another version that plays here — skipping");
   if (errRun < 5) setTimeout(() => { if (cur === t) next(false, true); }, 1200); else { setPlaying(false); errRun = 0; }
@@ -805,10 +805,10 @@ const VIEWS = {
     const recent = S.history.slice(0, 15).map(T).filter(Boolean);
     const newbie = !S.liked.length && !recent.length && !files().length;
     return `<header class="top"><h1 class="grow">${greet}</h1><button class="ib" data-act="tab" data-v="settings" aria-label="Settings">${ic('gear')}</button></header>
-    <div class="box" id="updbanner"${upd.info && upd.info.available ? '' : ' hidden'}><h4>A new version of Groove is ready</h4><div class="btns"><button class="btn" data-act="installupd">Update now</button></div></div>
+    <div class="box" id="updbanner"${upd.info && upd.info.available ? '' : ' hidden'}><h4>A new version of Spovi is ready</h4><div class="btns"><button class="btn" data-act="installupd">Update now</button></div></div>
     ${newbie ? `<div class="box"><h4>Let's get some music in</h4>
       <ol><li>Add your free YouTube key in <a href="#" data-act="tab" data-v="settings">Settings</a> to search any song.</li>
-      <li>Or share a song from the YouTube app to Groove, or paste a link in Search.</li>
+      <li>Or share a song from the YouTube app to Spovi, or paste a link in Search.</li>
       <li>Got music files? Add them under Library → Downloads to play offline.</li></ol></div>` : ''}
     <div class="tiles">
       <button class="tile" data-act="smartmix">${tileArt('mixart', 'sparkle')}<b>Smart mix</b></button>
@@ -822,7 +822,7 @@ const VIEWS = {
     const hasKey = !!S.settings.apiKey;
     let body = '';
     if (search.loading) body = '<div class="empty">Searching…</div>';
-    else if (search.err === 'nokey') body = `<div class="box"><h4>Add a YouTube key to search</h4><p>It's free and takes about two minutes. Until then you can paste a YouTube link above, or share songs to Groove from the YouTube app.</p><div class="btns"><button class="btn" data-act="tab" data-v="settings">Set it up</button></div></div>`;
+    else if (search.err === 'nokey') body = `<div class="box"><h4>Add a YouTube key to search</h4><p>It's free and takes about two minutes. Until then you can paste a YouTube link above, or share songs to Spovi from the YouTube app.</p><div class="btns"><button class="btn" data-act="tab" data-v="settings">Set it up</button></div></div>`;
     else if (search.err) body = `<div class="empty"><b>Search didn't work</b>${esc(search.err)}</div>`;
     else if (search.ids.length) body = `<div class="list">${search.ids.map(T).filter(Boolean).map((t, i) => row(t, 'search', i)).join('')}</div>`;
     else body = `<div class="empty"><b>Find something to play</b>${hasKey ? 'Search for a song or artist, or paste a YouTube link.' : 'Paste a YouTube link — or add your YouTube key in Settings to search.'}</div>`;
@@ -897,7 +897,7 @@ const VIEWS = {
       <p id="syncst" style="margin-top:10px">${syncStatus()}</p></div>
     <div class="box"><h4>Backup</h4><p>Copies your likes, playlists and settings as text. Music files aren't included.</p>
       <div class="btns"><button class="btn ghost" data-act="backup">Copy backup</button><button class="btn ghost" data-act="restore">Restore backup</button></div></div>
-    <p class="empty" style="font-size:13px">Groove plays YouTube through YouTube's official player.</p>`;
+    <p class="empty" style="font-size:13px">Spovi plays YouTube through YouTube's official player.</p>`;
   }
 };
 
@@ -1231,7 +1231,7 @@ document.addEventListener('click', e => {
       ]);
       break;
     }
-    case 'import': if (A) A.importFiles(); else toast('Adding files works in the Groove app'); break;
+    case 'import': if (A) A.importFiles(); else toast('Adding files works in the Spovi app'); break;
     case 'mi': { const fn = sheetFns[+d.i]; fn && fn(); break; }
     case 'closesheet': closeSheet(); break;
     case 'checkupd': checkUpdate(true); break;
@@ -1258,7 +1258,7 @@ document.addEventListener('click', e => {
         const key = S.settings.apiKey;
         const sc = S.syncCfg; Object.assign(S, defaults(), d2, { session: null, syncCfg: sc }); S.settings = Object.assign(defaults().settings, d2.settings || {}); if (!S.settings.apiKey) S.settings.apiKey = key;
         saveNow(); closeSheet(); render(); toast('Library restored');
-      } catch (er) { toast("That doesn't look like a Groove backup"); }
+      } catch (er) { toast("That doesn't look like a Spovi backup"); }
     }, 'Restore', true); break;
   }
 });
@@ -1383,7 +1383,7 @@ window.app = {
   updateInfo(i) {
     upd.checking = false; upd.info = i; S.updChecked = Date.now(); save();
     if (upd.manual && i.ok && !i.available) toast("You're on the newest version");
-    if (!upd.manual && i.available) toast('A Groove update is ready — see Home');
+    if (!upd.manual && i.available) toast('A Spovi update is ready — see Home');
     refreshUpdUI();
   },
   updateProgress(p) { upd.pct = p; refreshUpdUI(); if (p >= 100) setTimeout(() => { upd.pct = -1; refreshUpdUI(); }, 1500); },

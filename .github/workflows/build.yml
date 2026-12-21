@@ -39,11 +39,13 @@ jobs:
       - name: Build
         run: gradle assembleRelease --no-daemon
       - name: Name the APK
-        run: cp app/build/outputs/apk/release/app-release.apk Groove.apk
+        run: cp app/build/outputs/apk/release/app-release.apk Spovi.apk && cp Spovi.apk Groove.apk
       - uses: actions/upload-artifact@v4
         with:
           name: android
-          path: Groove.apk
+          path: |
+            Spovi.apk
+            Groove.apk
 
   windows:
     runs-on: windows-latest
@@ -62,8 +64,8 @@ jobs:
         with:
           name: windows
           path: |
-            desktop/dist/Groove-Setup.exe
-            desktop/dist/Groove-Setup.exe.blockmap
+            desktop/dist/Spovi-Setup.exe
+            desktop/dist/Spovi-Setup.exe.blockmap
             desktop/dist/latest.yml
 
   release:
@@ -77,10 +79,10 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: Groove build ${{ github.run_number }}
+          name: Spovi build ${{ github.run_number }}
           body: |
-            **Android:** tap **Groove.apk** below.
-            **Windows:** download **Groove-Setup.exe** and run it.
-            Already installed? Update from inside Groove: Settings → App updates.
+            **Android:** tap **Spovi.apk** below.
+            **Windows:** download **Spovi-Setup.exe** and run it.
+            Already installed? Update from inside Spovi: Settings → App updates.
           files: out/*
           make_latest: true

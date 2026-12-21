@@ -1,6 +1,6 @@
 {
   "name": "groove",
-  "productName": "Groove",
+  "productName": "Spovi",
   "version": "1.0.0",
   "description": "Spotify-style music player for YouTube with smart shuffle",
   "main": "main.js",
@@ -19,7 +19,7 @@
   },
   "build": {
     "appId": "app.groove",
-    "productName": "Groove",
+    "productName": "Spovi",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -45,8 +45,8 @@
     "nsis": {
       "oneClick": true,
       "perMachine": false,
-      "artifactName": "Groove-Setup.${ext}",
-      "shortcutName": "Groove"
+      "artifactName": "Spovi-Setup.${ext}",
+      "shortcutName": "Spovi"
     },
     "publish": [
       {

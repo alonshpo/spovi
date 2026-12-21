@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Groove sync server installer.
+# Spovi sync server installer.
 # Run this on your server (Ubuntu or Oracle Linux, Intel/AMD or ARM):
 #   curl -fsSL https://raw.githubusercontent.com/alonshpo/spovi/main/server/install.sh | sudo bash
 # Running it again updates the server and keeps your library and sync code.
@@ -43,7 +43,7 @@ echo "==> Installing Caddy (for HTTPS)"
 curl -fsSL "https://caddyserver.com/api/download?os=linux&arch=${CADDY_ARCH}" -o /usr/local/bin/caddy.new
 chmod +x /usr/local/bin/caddy.new && mv /usr/local/bin/caddy.new /usr/local/bin/caddy
 
-echo "==> Downloading the Groove sync server"
+echo "==> Downloading the Spovi sync server"
 curl -fsSL "$RAW/server/server.js" -o "$APP/server.js"
 curl -fsSL "$RAW/app/src/main/assets/merge.js" -o "$APP/merge.js"
 
@@ -65,7 +65,7 @@ EOF2
 echo "==> Creating services"
 cat > /etc/systemd/system/groove-sync.service <<EOF2
 [Unit]
-Description=Groove sync server
+Description=Spovi sync server
 After=network.target
 
 [Service]
@@ -82,7 +82,7 @@ EOF2
 
 cat > /etc/systemd/system/groove-caddy.service <<EOF2
 [Unit]
-Description=Groove HTTPS (Caddy)
+Description=Spovi HTTPS (Caddy)
 After=network-online.target
 Wants=network-online.target
 
@@ -126,15 +126,15 @@ TOKEN=$(cat "$DATA/token")
 echo
 echo "=================================================="
 if [ "$OK" = yes ]; then
-  echo " Groove sync server is running."
+  echo " Spovi sync server is running."
 else
   echo " The server is installed, but it can't be reached from the internet yet."
-  echo " In Oracle Cloud, open ports 80 and 443 (see the instructions in Groove's README),"
+  echo " In Oracle Cloud, open ports 80 and 443 (see the instructions in Spovi's README),"
   echo " then run this command again."
 fi
 echo
 echo " Server address:  https://$DOMAIN"
 echo " Sync code:       $TOKEN"
 echo
-echo " Enter both in Groove: Settings -> Sync between devices."
+echo " Enter both in Spovi: Settings -> Sync between devices."
 echo "=================================================="

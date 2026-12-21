@@ -19,7 +19,7 @@ import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 
 /**
- * Keeps Groove playing in the background and shows the media notification
+ * Keeps Spovi playing in the background and shows the media notification
  * with lock-screen and headphone controls.
  */
 class PlaybackService : Service() {
@@ -63,7 +63,7 @@ class PlaybackService : Service() {
                 setShowBadge(false)
             }
         )
-        session = MediaSessionCompat(this, "Groove").apply {
+        session = MediaSessionCompat(this, "Spovi").apply {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() = Remote.send("play")
                 override fun onPause() = Remote.send("pause")
@@ -135,7 +135,7 @@ class PlaybackService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_note)
-            .setContentTitle(title.ifEmpty { "Groove" })
+            .setContentTitle(title.ifEmpty { "Spovi" })
             .setContentText(artist)
             .setContentIntent(open)
             .setOnlyAlertOnce(true)

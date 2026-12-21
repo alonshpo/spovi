@@ -204,7 +204,7 @@ class MainActivity : AppCompatActivity() {
         fun copy(text: String) {
             runOnUiThread {
                 val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("Groove", text))
+                cm.setPrimaryClip(ClipData.newPlainText("Spovi", text))
             }
         }
 
@@ -269,7 +269,7 @@ class MainActivity : AppCompatActivity() {
             val r = latestRelease ?: return
             if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
                 runOnUiThread {
-                    js("app.updateFailed('Allow Groove to install apps, then come back and tap Install again')")
+                    js("app.updateFailed('Allow Spovi to install apps, then come back and tap Install again')")
                     try {
                         startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
                     } catch (_: ActivityNotFoundException) {

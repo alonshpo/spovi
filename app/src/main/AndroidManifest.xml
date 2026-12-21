@@ -12,7 +12,7 @@
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
-        android:label="Groove"
+        android:label="Spovi"
         android:supportsRtl="true"
         android:theme="@style/Theme.Groove">
 
@@ -26,7 +26,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Share a song from the YouTube / YouTube Music app straight into Groove -->
+            <!-- Share a song from the YouTube / YouTube Music app straight into Spovi -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />

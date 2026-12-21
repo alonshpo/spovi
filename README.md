@@ -1,10 +1,10 @@
-# Groove
+# Spovi
 
 A Spotify-style music player for Android that streams songs from YouTube, with smart shuffle, ad blocking, and offline playback for your own music files.
 
 ## What it does
 
-- **Stream from YouTube.** Search for any song (this needs a free YouTube key, see below), paste a YouTube link, or share a song to Groove from the YouTube or YouTube Music app.
+- **Stream from YouTube.** Search for any song (this needs a free YouTube key, see below), paste a YouTube link, or share a song to Spovi from the YouTube or YouTube Music app.
 - **Smart shuffle.** Tap the shuffle button twice, or use "Smart shuffle" on any playlist. It:
   - mixes in new songs that fit, marked ✦. You can add them to the playlist or tap "Not for me".
   - keeps the same artist from playing twice in a row
@@ -14,12 +14,12 @@ A Spotify-style music player for Android that streams songs from YouTube, with s
 - **Saves your search quota.** Discovered songs are only looked up on YouTube right before they play. Discovery stops at 25 searches left each day, so you can still search, and then falls back to your library.
 - **In-app updates.** Settings → App updates. This needs the GitHub repository to be public and a saved signing key: a `KEYSTORE_B64` repository secret holding the app's 64-character key, which matches `.github/groove-cert.pem`.
 - **Keep playing.** When the queue runs out, it carries on with similar songs. You can turn this off in Settings.
-- **Downloads.** Library → Downloads → Add files copies music files from your phone into Groove so they play offline.
+- **Downloads.** Library → Downloads → Add files copies music files from your phone into Spovi so they play offline.
 - **Ad blocking.** Blocks known ad and tracking servers, the way browser ad blockers do. YouTube serves some ads from its own servers, so this catches many ads but not all. You can turn it off in Settings.
 - **Background playback.** Music keeps going with the screen off, with controls on the lock screen and in the notification, and it works with headphone buttons.
 - **Likes, playlists, queue, repeat, and a backup and restore** for your library.
 
-YouTube can't be downloaded in Groove, only streamed. Downloads are for music files you already own.
+YouTube can't be downloaded in Spovi, only streamed. Downloads are for music files you already own.
 
 ## Get the APK without a computer (GitHub, from your phone)
 
@@ -38,13 +38,13 @@ Open this folder in Android Studio, let it sync, and press Run.
 
 1. Go to https://console.cloud.google.com/apis/library/youtube.googleapis.com, sign in, create a project if it asks, and tap **Enable**.
 2. Go to https://console.cloud.google.com/apis/credentials → **Create credentials** → **API key**.
-3. In Groove, open Settings and paste the key.
+3. In Spovi, open Settings and paste the key.
 
 The free quota allows about 100 searches a day. Smart shuffle saves its YouTube suggestions for 5 days, so it uses very little of that quota.
 
 ## Windows app
 
-Download **Groove-Setup.exe** from the Releases page and run it. Windows may show "Windows protected your PC" because the app isn't signed with a paid certificate. Click **More info** → **Run anyway**. It installs for your user only, adds a Start menu shortcut, and updates itself from Settings → App updates. Media keys on your keyboard control Groove.
+Download **Spovi-Setup.exe** from the Releases page and run it. Windows may show "Windows protected your PC" because the app isn't signed with a paid certificate. Click **More info** → **Run anyway**. It installs for your user only, adds a Start menu shortcut, and updates itself from Settings → App updates. Media keys on your keyboard control Spovi.
 
 The desktop app is in `desktop/` (Electron). It runs the same player as the Android app.
 
@@ -57,7 +57,7 @@ The `server/` folder has a small sync server, about 50 MB of RAM, that runs on a
    ```
    curl -fsSL https://raw.githubusercontent.com/alonshpo/spovi/main/server/install.sh | sudo bash
    ```
-3. It prints a **server address** and a **sync code**. Enter both in Groove on each device: Settings → Sync between devices.
+3. It prints a **server address** and a **sync code**. Enter both in Spovi on each device: Settings → Sync between devices.
 
 Run the same command again to update the server. Your library and code are kept. The server stores everything in `/var/lib/groove` and keeps a daily backup there for 30 days.
 

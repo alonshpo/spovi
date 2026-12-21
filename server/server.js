@@ -1,4 +1,4 @@
-// Groove sync server: keeps one library that your phone and PC both sync with.
+// Spovi sync server: keeps one library that your phone and PC both sync with.
 'use strict';
 const http = require('http');
 const fs = require('fs');
@@ -61,4 +61,4 @@ http.createServer((req, res) => {
     try { save(); } catch (e) { return send(500, { error: 'could not save' }); }
     send(200, lib);
   });
-}).listen(PORT, '127.0.0.1', () => console.log('Groove sync listening on 127.0.0.1:' + PORT));
+}).listen(PORT, '127.0.0.1', () => console.log('Spovi sync listening on 127.0.0.1:' + PORT));

@@ -1,4 +1,4 @@
-// Merges two copies of a Groove library (used by the app and by the sync server).
+// Merges two copies of a Spovi library (used by the app and by the sync server).
 // Every like, dislike and playlist carries the time it last changed; the newer change wins,
 // so editing on two devices merges instead of one overwriting the other.
 (function (root) {

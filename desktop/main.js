@@ -1,4 +1,4 @@
-// Groove for Windows: the same player as the Android app, in its own window.
+// Spovi for Windows: the same player as the Android app, in its own window.
 const { app, BrowserWindow, session, net, shell, clipboard, dialog, ipcMain, globalShortcut, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -9,11 +9,14 @@ const { shouldBlock } = require('./adblock');
 let autoUpdater = null;
 try { autoUpdater = require('electron-updater').autoUpdater; } catch (e) {}
 
-// Media keys go to Groove (play/pause, next, previous) instead of the YouTube player inside it.
+// Media keys go to Spovi (play/pause, next, previous) instead of the YouTube player inside it.
 app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling,MediaSessionService');
 
+// Spovi used to be called Spovi: keep using the same data folder so your library stays.
+app.setPath('userData', path.join(app.getPath('appData'), 'Spovi'));
+
 if (!app.requestSingleInstanceLock()) { app.quit(); return; }
-// Matches the installer's shortcut so Windows shows Groove's own icon on the taskbar.
+// Matches the installer's shortcut so Windows shows Spovi's own icon on the taskbar.
 app.setAppUserModelId('app.groove');
 
 // The player is served from a fixed local address so YouTube's player accepts it
@@ -76,7 +79,7 @@ const js = code => { if (win && !win.isDestroyed()) win.webContents.executeJavaS
 function createWindow() {
   win = new BrowserWindow({
     width: 1100, height: 780, minWidth: 380, minHeight: 560,
-    backgroundColor: '#0f0f12', title: 'Groove', autoHideMenuBar: true,
+    backgroundColor: '#0f0f12', title: 'Spovi', autoHideMenuBar: true,
     icon: path.join(__dirname, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: false }
   });
@@ -97,7 +100,7 @@ app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(
 app.whenReady().then(() => {
   session.defaultSession.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (d, cb) => cb({ cancel: !!settings.adblock && shouldBlock(d.url) }));
   server.on('error', err => {
-    dialog.showErrorBox('Groove', `Groove couldn't start because port ${PORT} is in use by another program.\n\n${err.message}`);
+    dialog.showErrorBox('Spovi', `Spovi couldn't start because port ${PORT} is in use by another program.\n\n${err.message}`);
     app.quit();
   });
   server.listen(PORT, '127.0.0.1', createWindow);
@@ -125,7 +128,7 @@ ipcMain.on('importFiles', async () => {
 ipcMain.on('deleteFile', (e, name) => { fs.unlink(path.join(MUSIC, path.basename(name)), () => {}); });
 ipcMain.on('setAdblock', (e, on) => { settings.adblock = on; saveSettings(); });
 ipcMain.on('nowPlaying', (e, title, artist, playing) => {
-  if (win) win.setTitle(title ? `${playing ? '▶ ' : ''}${title}${artist ? ' — ' + artist : ''} · Groove` : 'Groove');
+  if (win) win.setTitle(title ? `${playing ? '▶ ' : ''}${title}${artist ? ' — ' + artist : ''} · Spovi` : 'Spovi');
 });
 ipcMain.on('copy', (e, text) => clipboard.writeText(text));
 ipcMain.on('openUrl', (e, url) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); });
