@@ -247,6 +247,20 @@ function playContext(ids, startIdx, ctx, mode) {
   refreshSmart();
 }
 let resolveTok = 0;
+// Direction of the last song change: 1 = next, -1 = back, 0 = jumped (fade)
+let navDir = 0;
+function animateIn(dir) {
+  const els = [$('#art'), $('#miniOpen')];
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  for (const el of els) {
+    if (!el || !el.animate) continue;
+    el.getAnimations().forEach(a => a.cancel());
+    el.animate(dir
+      ? [{ transform: `translateX(${dir * 45}%) scale(.88) rotate(${dir * 3}deg)`, opacity: 0 }, { transform: 'none', opacity: 1 }]
+      : [{ transform: 'scale(.94)', opacity: 0 }, { transform: 'none', opacity: 1 }],
+      { duration: 380, easing: 'cubic-bezier(.2,.9,.25,1.15)' });
+  }
+}
 function playAt(i, start = 0, auto = true, explicit = false) {
   const it = Q.list[i];
   if (!it) return;
@@ -270,6 +284,8 @@ function playAt(i, start = 0, auto = true, explicit = false) {
   resolveTok++;
   Q.idx = i; cur = t; listened = 0; finished = false;
   engineLoad(t, start, auto);
+  if (auto) animateIn(navDir);
+  navDir = 0;
   if (auto) pushHistory(t.id);
   updateNow(); saveSession();
   if (auto) A?.nowPlaying(t.title || '', t.artist || '', true);
@@ -288,6 +304,7 @@ function finishCurrent(reason) {
   save();
 }
 function next(user = true, auto) {
+  navDir = 1;
   if (!Q.list.length) return;
   finishCurrent(user ? 'skip' : 'end');
   if (!user && !auto && Q.repeat === 'one') return playAt(Q.idx);
@@ -306,6 +323,7 @@ function next(user = true, auto) {
 }
 function endOfQueue() { engPause(); setPlaying(false); toast('That was the last song'); }
 function prev() {
+  navDir = -1;
   if (engTime() > 3 || Q.idx <= 0) { engSeek(0); return; }
   finishCurrent('skip'); playAt(Q.idx - 1);
 }
@@ -320,7 +338,6 @@ function addToQueue(id, nextUp) {
   let pos = Q.idx + 1;
   if (!nextUp) while (Q.list[pos] && Q.list[pos].q) pos++;
   Q.list.splice(pos, 0, { id, q: true, u: uid() });
-  toast(nextUp ? 'Playing next' : 'Added to queue');
   saveSession(); renderQueue();
 }
 function cycleShuffle() {
@@ -337,12 +354,10 @@ function cycleShuffle() {
     Q.list = head.concat(manual, order.map(id => ({ id, u: uid() })));
     Q.idx = 0;
   }
-  toast({ off: 'Shuffle off', on: 'Shuffle on', smart: 'Smart shuffle on — mixing in songs that fit' }[Q.shuffle]);
   refreshSmart(); updateNow(); saveSession();
 }
 function cycleRepeat() {
   Q.repeat = { off: 'all', all: 'one', one: 'off' }[Q.repeat];
-  toast({ off: 'Repeat off', all: 'Repeating this list', one: 'Repeating this song' }[Q.repeat]);
   updateNow(); saveSession();
 }
 function removeFromQueue(u) {
@@ -565,8 +580,8 @@ function rejectSuggestion() {
 function toggleLike(id) {
   if (!T(id)) return;
   keep(id);
-  if (isLiked(id)) { S.liked = S.liked.filter(x => x !== id); toast('Removed from Liked songs'); }
-  else { S.liked.unshift(id); S.disliked = S.disliked.filter(x => x !== id); toast('Added to Liked songs'); }
+  if (isLiked(id)) { S.liked = S.liked.filter(x => x !== id); }
+  else { S.liked.unshift(id); S.disliked = S.disliked.filter(x => x !== id); }
   save(); refreshHearts(); if (view.name === 'list' && view.key === 'liked') render();
 }
 function newPlaylist(then) {
@@ -911,15 +926,18 @@ function drawProgress() {
   $('#tDur').textContent = fmt(d);
 }
 function renderQueue() {
-  const el = $('#queue');
-  if (el.hidden) return;
+  const el = $('#qlist');
+  if (!$('#qpanel').classList.contains('open')) return;
   knownCache = null;
-  const up = Q.list.slice(Q.idx + 1, Q.idx + 61);
+  const now = cur ? `<h5>Now playing</h5><div class="row now">${artHTML(cur)}<span class="rt"><b>${esc(cur.title)}</b><small>${esc(cur.artist || '')}</small></span></div>` : '';
+  const up = Q.list.slice(Q.idx + 1, Q.idx + 101);
   const item = (x, i) => { const t = T(x.id); if (!t) return ''; return `<div class="row" data-act="qplay" data-i="${Q.idx + 1 + i}">${artHTML(t)}<span class="rt"><b>${esc(t.title)}</b><small>${x.sug ? `<i class="badge sug">${ic('sparkle', 11)}</i>${isNewArtist(x.id) ? 'New artist' : 'Smart pick'} · ` : x.q ? 'Queued by you · ' : ''}${esc(t.artist || '')}</small></span><button class="ib" data-act="qdel" data-u="${x.u}" aria-label="Remove">${ic('close', 20)}</button></div>`; };
-  el.innerHTML = up.length ? `<h5>Up next${Q.shuffle === 'smart' ? ' · smart picks marked ✦' : ''}</h5>${up.map(item).join('')}` : `<div class="empty">Nothing queued after this song.</div>`;
+  el.innerHTML = now + (up.length ? `<h5>Next${Q.ctx?.name ? ' from ' + esc(Q.ctx.name) : ''}</h5>${up.map(item).join('')}` : `<div class="empty">Nothing queued after this song.</div>`);
 }
+function openQueue() { $('#qpanel').classList.add('open'); $('#player').classList.add('qopen'); $('#bQueue').classList.add('on'); renderQueue(); }
+function closeQueue() { $('#qpanel').classList.remove('open'); $('#player').classList.remove('qopen'); $('#bQueue').classList.remove('on'); }
 function openPlayer() { $('#player').classList.add('open'); $('#player').setAttribute('aria-hidden', 'false'); }
-function closePlayer() { $('#player').classList.remove('open'); $('#player').setAttribute('aria-hidden', 'true'); }
+function closePlayer() { closeQueue(); $('#player').classList.remove('open'); $('#player').setAttribute('aria-hidden', 'true'); }
 
 /* ================= sheets ================= */
 let sheetFns = [];
@@ -972,7 +990,7 @@ function handleShared(text) {
   if (list && !/^RD/.test(list) && !vid) { importPlaylist(list); return; }
   if (!vid) { toast("That share didn't include a YouTube link"); return; }
   const t = mkYt(vid);
-  if (cur) { addToQueue(t.id, true); toast('Playing next — tap ⋮ to like or add it to a playlist'); }
+  if (cur) { addToQueue(t.id, true);  }
   else { playContext([t.id], 0, { type: 'link', name: 'Shared from YouTube' }); openPlayer(); }
 }
 
@@ -1068,7 +1086,9 @@ document.addEventListener('click', e => {
     case 'repeat': cycleRepeat(); break;
     case 'openplayer': openPlayer(); break;
     case 'closeplayer': closePlayer(); break;
-    case 'queue': { const q = $('#queue'); q.hidden = !q.hidden; $('#bQueue').textContent = q.hidden ? 'Up next' : 'Hide queue'; renderQueue(); break; }
+    case 'queue': $('#qpanel').classList.contains('open') ? closeQueue() : openQueue(); break;
+    case 'closequeue': closeQueue(); break;
+    case 'addpl': if (cur) addToPlaylist(cur.id); break;
     case 'qplay': finishCurrent('skip'); playAt(+d.i, 0, true, true); break;
     case 'qdel': e.stopPropagation(); removeFromQueue(d.u); break;
     case 'sugadd': acceptSuggestion(); break;
@@ -1145,7 +1165,7 @@ seek.addEventListener('input', () => { dragging = true; const d = engDur(); seek
 seek.addEventListener('change', () => { engSeek(seek.value / 1000 * engDur()); dragging = false; });
 // swipe down on the player to close it
 let ty = null;
-$('#player').addEventListener('touchstart', e => { ty = e.target.closest('#seek,#queue') || $('#player').scrollTop > 0 ? null : e.touches[0].clientY; }, { passive: true });
+$('#player').addEventListener('touchstart', e => { ty = e.target.closest('#seek,#swipe,.meta') || $('#player').scrollTop > 0 ? null : e.touches[0].clientY; }, { passive: true });
 $('#player').addEventListener('touchend', e => { if (ty != null && e.changedTouches[0].clientY - ty > 90) closePlayer(); ty = null; }, { passive: true });
 
 /* ================= swipe to change songs (touch or mouse) ================= */
@@ -1164,17 +1184,27 @@ function swipeable(el, moveEl, onLeft, onRight) {
   });
   const end = () => {
     if (x0 === null) return;
-    moveEl.style.transition = ''; moveEl.style.transform = ''; moveEl.style.opacity = '';
-    if (swiped && dx < -60) onLeft(); else if (swiped && dx > 60) onRight();
     x0 = null;
+    const go = swiped && Math.abs(dx) > 60 ? (dx < 0 ? onLeft : onRight) : null;
+    moveEl.style.transition = '';
+    if (go && moveEl.animate) {
+      const w = moveEl.offsetWidth || 300, dir = dx < 0 ? -1 : 1;
+      const a = moveEl.animate([{ transform: `translateX(${dx}px)` , opacity: moveEl.style.opacity || 1 }, { transform: `translateX(${dir * w * 1.1}px) rotate(${dir * 6}deg)`, opacity: 0 }], { duration: 160, easing: 'ease-in' });
+      moveEl.style.transform = ''; moveEl.style.opacity = '';
+      a.onfinish = () => go();
+    } else {
+      moveEl.style.transform = ''; moveEl.style.opacity = '';
+      if (go) go();
+    }
   };
   el.addEventListener('pointerup', end);
   el.addEventListener('pointercancel', () => { swiped = false; end(); });
   // a swipe shouldn't also count as a tap
   el.addEventListener('click', e => { if (swiped) { e.stopPropagation(); e.preventDefault(); swiped = false; } }, true);
 }
-function swipePrev() { if (Q.idx > 0) { finishCurrent('skip'); playAt(Q.idx - 1); } else engSeek(0); }
+function swipePrev() { navDir = -1; if (Q.idx > 0) { finishCurrent('skip'); playAt(Q.idx - 1); } else { engSeek(0); animateIn(-1); navDir = 0; } }
 swipeable($('#swipe'), $('#art'), () => next(true), swipePrev);
+swipeable($('.meta'), $('#art'), () => next(true), swipePrev);
 swipeable($('#miniOpen'), $('#miniOpen'), () => next(true), swipePrev);
 
 /* ================= app API (used by Android) ================= */
@@ -1185,6 +1215,7 @@ window.app = {
   },
   back() {
     if (!$('#sheet').hidden) { closeSheet(); return true; }
+    if ($('#qpanel').classList.contains('open')) { closeQueue(); return true; }
     if ($('#player').classList.contains('open')) { closePlayer(); return true; }
     if (stack.length) { view = stack.pop(); render(); return true; }
     if (view.name !== 'home') { tab('home'); return true; }
@@ -1218,6 +1249,7 @@ $('#nav').innerHTML = [['home', 'home', 'Home'], ['search', 'search', 'Search'],
 $('#pClose').innerHTML = ic('down', 30); $('#pMore').innerHTML = ic('more');
 $('#bPrev').innerHTML = ic('prev'); $('#bNext').innerHTML = ic('next');
 $('#miniLike').innerHTML = ic('heartO'); setPlaying(false, true);
+$('#bQueue').innerHTML = ic('queue'); $('#bAddPl').innerHTML = ic('add') ; $('#qClose').innerHTML = ic('close');
 $('#miniPrev').innerHTML = ic('prev'); $('#miniNext').innerHTML = ic('next');
 A?.setAdblock(!!S.settings.adblock);
 pruneDz();

@@ -46,7 +46,8 @@
   </div>
   <div class="meta">
     <div class="rt"><h2 id="pTitle"></h2><p id="pArtist"></p></div>
-    <button class="ib" id="pLike" data-act="likecur"></button>
+    <button class="ib" id="bAddPl" data-act="addpl" aria-label="Add to playlist" title="Add to playlist"></button>
+    <button class="ib" id="pLike" data-act="likecur" aria-label="Like"></button>
   </div>
   <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Seek">
   <div class="times"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
@@ -57,10 +58,16 @@
     <button class="ib" id="bNext" data-act="next" aria-label="Next"></button>
     <button class="ib" id="bRep" data-act="repeat" aria-label="Repeat"></button>
   </div>
-  <small id="shufLabel"></small>
-  <button id="bQueue" data-act="queue">Up next</button>
-  <div id="queue" hidden></div>
+  <div class="pfoot">
+    <small id="shufLabel"></small>
+    <button class="ib" id="bQueue" data-act="queue" aria-label="Queue" title="Queue"></button>
+  </div>
 </section>
+
+<aside id="qpanel" aria-label="Queue">
+  <header><h4>Queue</h4><button class="ib" id="qClose" data-act="closequeue" aria-label="Close queue"></button></header>
+  <div id="qlist"></div>
+</aside>
 
 <div id="sheet" hidden></div>
 <div id="toast"></div>
