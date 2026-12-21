@@ -34,6 +34,7 @@ const P = {
   upload:'M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z',
   close:'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
   block:'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zM4 12c0-4.42 3.58-8 8-8 1.85 0 3.55.63 4.9 1.69L5.69 16.9A7.902 7.902 0 0 1 4 12zm8 8c-1.85 0-3.55-.63-4.9-1.69L18.31 7.1A7.902 7.902 0 0 1 20 12c0 4.42-3.58 8-8 8z',
+  grip:'M9 4.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zm0 7.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zm-1.5 9a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM18 4.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zM16.5 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM18 19.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z',
   note:'M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z',
   dl:'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z',
   trash:'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z',
@@ -582,7 +583,9 @@ function toggleLike(id) {
   keep(id);
   if (isLiked(id)) { S.liked = S.liked.filter(x => x !== id); }
   else { S.liked.unshift(id); S.disliked = S.disliked.filter(x => x !== id); }
-  save(); refreshHearts(); if (view.name === 'list' && view.key === 'liked') render();
+  save(); refreshHearts();
+  if (isLiked(id)) document.querySelectorAll(`[data-like="${CSS.escape(id)}"]` + (cur && cur.id === id ? ',#pLike,#miniLike' : '')).forEach(b => b.animate && b.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.35)' }, { transform: 'scale(1)' }], { duration: 320, easing: 'cubic-bezier(.3,1.6,.5,1)' }));
+  if (view.name === 'list' && view.key === 'liked') render();
 }
 function newPlaylist(then) {
   ask('New playlist', 'My playlist #' + (S.playlists.length + 1), name => {
@@ -749,8 +752,9 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) sync
 let view = { name: 'home' };
 const stack = [];
 const search = { q: '', ids: [], loading: false, err: '' };
-function go(v) { stack.push(view); view = v; render(); scrollTo(0, 0); }
-function tab(name) { stack.length = 0; view = { name }; render(); scrollTo(0, 0); }
+let pageAnim = '';
+function go(v) { stack.push(view); view = v; pageAnim = 'fwd'; render(); scrollTo(0, 0); }
+function tab(name) { const same = view.name === name && !stack.length; stack.length = 0; view = { name }; pageAnim = same ? '' : 'fade'; render(); scrollTo(0, 0); }
 
 function ctxIds(key) {
   if (key === 'liked') return S.liked.filter(T);
@@ -885,7 +889,17 @@ const VIEWS = {
 };
 
 function render() {
-  $('#view').innerHTML = (VIEWS[view.name] || VIEWS.home)(view);
+  const v = $('#view');
+  v.innerHTML = (VIEWS[view.name] || VIEWS.home)(view);
+  if (pageAnim && v.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    v.getAnimations().forEach(a => a.cancel());
+    v.animate(pageAnim === 'back'
+      ? [{ opacity: 0, transform: 'translateX(-24px)' }, { opacity: 1, transform: 'none' }]
+      : pageAnim === 'fwd' ? [{ opacity: 0, transform: 'translateX(24px)' }, { opacity: 1, transform: 'none' }]
+      : [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }],
+      { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  }
+  pageAnim = '';
   const root = view.name === 'list' ? (stack.find(v => v.name !== 'list')?.name || 'library') : view.name;
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.v === root));
 }
@@ -909,6 +923,7 @@ function updateNow() {
   $('#pTitle').textContent = cur.title; $('#pArtist').textContent = cur.artist || 'Unknown artist';
   $('#pCtx').textContent = Q.ctx?.name ? 'Playing from ' + Q.ctx.name : 'Now playing';
   const a = $('#art'); a.classList.toggle('file', !isYt());
+  if (isYt()) setCover(cur);
   if (!isYt()) { $('#fileArt').className = 'gen'; $('#fileArt').style.setProperty('--h', hue(cur.title)); $('#fileArt').innerHTML = ic('note'); }
   updateLikeCur();
   const it = curItem();
@@ -919,9 +934,19 @@ function updateNow() {
   const tgt = sugTarget(); $('#sugAdd').textContent = tgt ? 'Add to ' + tgt.name : 'Like it';
   const sb = $('#bShuf'); sb.innerHTML = ic(Q.shuffle === 'smart' ? 'sparkle' : 'shuffle');
   sb.className = 'ib' + (Q.shuffle === 'on' ? ' on' : Q.shuffle === 'smart' ? ' smart' : '');
-  $('#shufLabel').textContent = Q.shuffle === 'smart' ? 'Smart shuffle' : '';
   const rb = $('#bRep'); rb.innerHTML = ic(Q.repeat === 'one' ? 'repeat1' : 'repeat'); rb.className = 'ib' + (Q.repeat !== 'off' ? ' on' : '');
   markPlaying(); renderQueue();
+}
+// The song's artwork covers YouTube's player, so its own buttons and "More videos" never show.
+function setCover(t) {
+  const img = $('#cover');
+  const yt = t.vid ? 'https://i.ytimg.com/vi/' + t.vid : '';
+  const want = t.dz && t.thumb ? t.thumb : yt ? yt + '/maxresdefault.jpg' : (t.thumb || '');
+  if (img.dataset.src === want) return;
+  img.dataset.src = want;
+  img.classList.remove('bars');
+  img.onerror = () => { if (yt && !img.src.includes('hqdefault')) { img.classList.add('bars'); img.src = yt + '/hqdefault.jpg'; } };
+  if (want) img.src = want; else img.removeAttribute('src');
 }
 let dragging = false;
 function drawProgress() {
@@ -932,24 +957,94 @@ function drawProgress() {
   if (!dragging) { const s = $('#seek'); s.value = Math.round(p * 10); s.style.setProperty('--p', p + '%'); $('#tCur').textContent = fmt(t); }
   $('#tDur').textContent = fmt(d);
 }
-function renderQueue() {
+function renderQueue(quiet) {
   const el = $('#qlist');
+  el.classList.toggle('quiet', !!quiet || el.dataset.shown === '1');
   if (!$('#qpanel').classList.contains('open')) return;
   knownCache = null;
   const now = cur ? `<h5>Now playing</h5><div class="row now">${artHTML(cur)}<span class="rt"><b>${esc(cur.title)}</b><small>${esc(cur.artist || '')}</small></span></div>` : '';
   const up = Q.list.slice(Q.idx + 1, Q.idx + 101);
-  const item = (x, i) => { const t = T(x.id); if (!t) return ''; return `<div class="row" data-act="qplay" data-i="${Q.idx + 1 + i}">${artHTML(t)}<span class="rt"><b>${esc(t.title)}</b><small>${x.sug ? `<i class="badge sug">${ic('sparkle', 11)}</i>${isNewArtist(x.id) ? 'New artist' : 'Smart pick'} · ` : x.q ? 'Queued by you · ' : ''}${esc(t.artist || '')}</small></span><button class="ib" data-act="qdel" data-u="${x.u}" aria-label="Remove">${ic('close', 20)}</button></div>`; };
+  const item = (x, i) => { const t = T(x.id); if (!t) return ''; return `<div class="row qrow" data-act="qplay" data-i="${Q.idx + 1 + i}" data-u="${x.u}" style="--d:${Math.min(i, 12) * 22}ms"><span class="grip" aria-label="Drag to reorder" title="Drag to reorder">${ic('grip', 20)}</span>${artHTML(t)}<span class="rt"><b>${esc(t.title)}</b><small>${x.sug ? `<i class="badge sug">${ic('sparkle', 11)}</i>${isNewArtist(x.id) ? 'New artist' : 'Smart pick'} · ` : x.q ? 'Queued by you · ' : ''}${esc(t.artist || '')}</small></span><button class="ib" data-act="qmore" data-u="${x.u}" aria-label="More">${ic('more', 22)}</button></div>`; };
+  el.dataset.shown = '1';
   el.innerHTML = now + (up.length ? `<h5>Next${Q.ctx?.name ? ' from ' + esc(Q.ctx.name) : ''}</h5>${up.map(item).join('')}` : `<div class="empty">Nothing queued after this song.</div>`);
 }
-function openQueue() { $('#qpanel').classList.add('open'); $('#player').classList.add('qopen'); $('#bQueue').classList.add('on'); renderQueue(); }
+// Drag a song by its handle to move it in the queue (mouse or touch).
+$('#qlist').addEventListener('pointerdown', e => {
+  const grip = e.target.closest('.grip');
+  if (!grip || e.button > 0) return;
+  e.preventDefault(); e.stopPropagation();
+  const list = $('#qlist'), row = grip.closest('.qrow');
+  const rows = [...list.querySelectorAll('.qrow')];
+  const from = rows.indexOf(row), h = row.offsetHeight, y0 = e.clientY, s0 = list.scrollTop;
+  let to = from, raf = 0, lastY = y0;
+  row.classList.add('dragging'); list.classList.add('sorting');
+  try { grip.setPointerCapture(e.pointerId); } catch (er) {}
+  const layout = () => {
+    const dy = lastY - y0 + (list.scrollTop - s0);
+    row.style.transform = `translateY(${dy}px) scale(1.02)`;
+    to = Math.max(0, Math.min(rows.length - 1, from + Math.round(dy / h)));
+    rows.forEach((r, i) => {
+      if (r === row) return;
+      const sh = from < to && i > from && i <= to ? -h : from > to && i < from && i >= to ? h : 0;
+      r.style.transform = sh ? `translateY(${sh}px)` : '';
+    });
+  };
+  const scroll = () => {
+    const lr = list.getBoundingClientRect();
+    if (lastY < lr.top + 50) list.scrollTop -= 10; else if (lastY > lr.bottom - 50) list.scrollTop += 10;
+    layout(); raf = requestAnimationFrame(scroll);
+  };
+  raf = requestAnimationFrame(scroll);
+  const move = ev => { lastY = ev.clientY; };
+  const up = () => {
+    cancelAnimationFrame(raf);
+    grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up);
+    if (to !== from) {
+      const base = Q.idx + 1, [it] = Q.list.splice(base + from, 1);
+      Q.list.splice(base + to, 0, it); saveSession();
+    }
+    row.style.transform = `translateY(${(to - from) * h}px)`;
+    setTimeout(() => { list.classList.remove('sorting'); renderQueue(true); }, 140);
+  };
+  grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up);
+});
+function openQueue() { $('#qlist').dataset.shown = ''; $('#qpanel').classList.add('open'); $('#player').classList.add('qopen'); $('#bQueue').classList.add('on'); renderQueue(); }
 function closeQueue() { $('#qpanel').classList.remove('open'); $('#player').classList.remove('qopen'); $('#bQueue').classList.remove('on'); }
 function openPlayer() { $('#player').classList.add('open'); $('#player').setAttribute('aria-hidden', 'false'); }
 function closePlayer() { closeQueue(); $('#player').classList.remove('open'); $('#player').setAttribute('aria-hidden', 'true'); }
 
 /* ================= sheets ================= */
 let sheetFns = [];
-function sheet(html) { const el = $('#sheet'); el.innerHTML = `<div class="scrim" data-act="closesheet"></div><div class="panel">${html}</div>`; el.hidden = false; }
-function closeSheet() { const el = $('#sheet'); el.hidden = true; el.innerHTML = ''; }
+// On wide screens menus open as a small popover next to the ⋮ you clicked; on phones, from the bottom.
+let lastClick = null, popRect = null, sheetGen = 0;
+const wide = () => innerWidth >= 700;
+function sheet(html, kind) {
+  const el = $('#sheet');
+  sheetGen++;
+  const open = !el.hidden && !el.classList.contains('closing');
+  if (!open) popRect = lastClick && document.contains(lastClick) ? lastClick.getBoundingClientRect() : null;
+  const pop = wide() && popRect && kind !== 'center';
+  const mode = pop ? 'pop' : wide() ? 'center' : 'bottom';
+  el.className = mode;
+  el.innerHTML = `<div class="scrim" data-act="closesheet"></div><div class="panel">${html}</div>`;
+  el.hidden = false;
+  if (pop) {
+    const panel = el.querySelector('.panel'), r = popRect, w = panel.offsetWidth, h = panel.offsetHeight;
+    let left = Math.min(innerWidth - w - 8, Math.max(8, r.right - w));
+    let top = r.bottom + 6, up = false;
+    if (top + h > innerHeight - 8) { top = r.top - h - 6; up = true; }
+    if (top < 8) { top = Math.max(8, innerHeight - h - 8); }
+    panel.style.left = left + 'px'; panel.style.top = top + 'px';
+    panel.style.transformOrigin = `${r.left + r.width / 2 - left}px ${up ? h : 0}px`;
+  }
+}
+function closeSheet() {
+  const el = $('#sheet');
+  if (el.hidden) return;
+  const g = sheetGen;
+  el.classList.add('closing');
+  setTimeout(() => { if (g === sheetGen) { el.hidden = true; el.innerHTML = ''; el.classList.remove('closing'); popRect = null; } }, 150);
+}
 function menu(title, items, sub) {
   sheetFns = items.map(x => x.fn);
   sheet(`<h4>${esc(title)}</h4>${sub ? `<p class="sub">${esc(sub)}</p>` : ''}${items.map((x, i) => `<button class="mi${x.danger ? ' danger' : ''}" data-act="mi" data-i="${i}">${ic(x.icon || 'add', 22)}<span>${esc(x.label)}</span></button>`).join('')}`);
@@ -957,12 +1052,12 @@ function menu(title, items, sub) {
 function ask(title, value, cb, ok = 'Save', multiline) {
   sheetFns = [cb];
   sheet(`<h4>${esc(title)}</h4><form id="askf">${multiline ? `<textarea id="askIn" spellcheck="false">${esc(value)}</textarea>` : `<input id="askIn" value="${esc(value)}" maxlength="80" autocomplete="off">`}
-    <div class="row2"><button type="button" class="btn ghost" data-act="closesheet">Cancel</button><button class="btn">${esc(ok)}</button></div></form>`);
+    <div class="row2"><button type="button" class="btn ghost" data-act="closesheet">Cancel</button><button class="btn">${esc(ok)}</button></div></form>`, 'center');
   setTimeout(() => { const i = $('#askIn'); i.focus(); if (!multiline) i.select(); }, 50);
 }
 function confirmSheet(title, sub, ok, fn) { menu(title, [{ label: ok, icon: 'trash', danger: true, fn: () => { closeSheet(); fn(); } }, { label: 'Cancel', icon: 'close', fn: closeSheet }], sub); }
 
-function trackMenu(id, key) {
+function trackMenu(id, key, queueU) {
   const t = T(id); if (!t) return;
   const items = [
     { label: 'Play next', icon: 'queue', fn: () => { addToQueue(id, true); closeSheet(); } },
@@ -970,6 +1065,12 @@ function trackMenu(id, key) {
     { label: 'Add to playlist', icon: 'queue', fn: () => addToPlaylist(id) },
     { label: isLiked(id) ? 'Remove from Liked songs' : 'Like', icon: isLiked(id) ? 'heart' : 'heartO', fn: () => { toggleLike(id); closeSheet(); } }
   ];
+  if (queueU) {
+    items.splice(0, 2,
+      { label: 'Play now', icon: 'play', fn: () => { closeSheet(); const i = Q.list.findIndex(x => x.u === queueU); if (i >= 0) { finishCurrent('skip'); navDir = 1; playAt(i, 0, true, true); } } },
+      { label: 'Move to top of queue', icon: 'queue', fn: () => { closeSheet(); const i = Q.list.findIndex(x => x.u === queueU); if (i > Q.idx + 1) { const [it] = Q.list.splice(i, 1); Q.list.splice(Q.idx + 1, 0, it); saveSession(); renderQueue(); } } },
+      { label: 'Remove from queue', icon: 'close', fn: () => { closeSheet(); removeFromQueue(queueU); } });
+  }
   if (key && key.startsWith('pl:')) items.push({ label: 'Remove from this playlist', icon: 'close', fn: () => { const p = S.playlists.find(x => x.id === key.slice(3)); if (p) p.ids = p.ids.filter(x => x !== id); save(); closeSheet(); render(); } });
   if (t.artist && S.settings.apiKey) items.push({ label: 'More by ' + t.artist, icon: 'person', fn: () => { closeSheet(); closePlayer(); doSearch(t.artist); } });
   if (t.kind === 'yt' && t.vid) items.push({ label: 'Open in YouTube', icon: 'open', fn: () => { closeSheet(); A ? A.openUrl('https://www.youtube.com/watch?v=' + t.vid) : open('https://www.youtube.com/watch?v=' + t.vid); } });
@@ -1073,6 +1174,8 @@ function linkChoice(vid, listId, how) {
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if (!el) return;
+  if (e.target.closest('.grip')) return;
+  if (!el.closest('#sheet')) lastClick = el;
   const act = el.dataset.act, d = el.dataset;
   if (el.tagName === 'A') e.preventDefault();
   switch (act) {
@@ -1098,6 +1201,7 @@ document.addEventListener('click', e => {
     case 'addpl': if (cur) addToPlaylist(cur.id); break;
     case 'qplay': finishCurrent('skip'); playAt(+d.i, 0, true, true); break;
     case 'qdel': e.stopPropagation(); removeFromQueue(d.u); break;
+    case 'qmore': { const it = Q.list.find(x => x.u === d.u); if (it) trackMenu(it.id, '', d.u); break; }
     case 'sugadd': acceptSuggestion(); break;
     case 'sugno': rejectSuggestion(); break;
     case 'smartmix': smartMix(); break;
@@ -1224,7 +1328,7 @@ window.app = {
     if (!$('#sheet').hidden) { closeSheet(); return true; }
     if ($('#qpanel').classList.contains('open')) { closeQueue(); return true; }
     if ($('#player').classList.contains('open')) { closePlayer(); return true; }
-    if (stack.length) { view = stack.pop(); render(); return true; }
+    if (stack.length) { view = stack.pop(); pageAnim = 'back'; render(); return true; }
     if (view.name !== 'home') { tab('home'); return true; }
     return false;
   },
