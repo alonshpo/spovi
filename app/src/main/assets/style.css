@@ -258,3 +258,5 @@ button:active:not(:disabled){transform:scale(.93)}
 .lsearch input{background:none;border:0;padding:11px 0;flex:1}
 .lsearch input:focus{border:0}
 .row[hidden]{display:none}
+
+.list.repl{max-height:min(55vh,460px);overflow-y:auto}

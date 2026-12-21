@@ -37,6 +37,7 @@
       liked: mergeLog(a.liked, b.liked),
       disliked: mergeLog(a.disliked, b.disliked),
       badArtists: mergeLog(a.badArtists, b.badArtists),
+      repl: mergeLog(a.repl, b.repl),
       playlists, plDel,
       settings: (aSet ? a.settings : b.settings) || a.settings || b.settings || {},
       settingsAt: Math.max(a.settingsAt || 0, b.settingsAt || 0)

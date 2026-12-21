@@ -122,6 +122,7 @@ async function ytSearch(q, n = 20, anyCategory) {
     const th = i.snippet.thumbnails || {};
     const t = mkYt(i.id.videoId, c.title, c.artist, (th.high || th.medium || th.default || {}).url);
     if (!t.raw) t.raw = decode(i.snippet.title);
+    t.channel = decode(i.snippet.channelTitle || '');
     return t;
   });
 }
@@ -196,13 +197,47 @@ async function findAlt(t) {
   };
   const best = res.filter(r => !bad.has(r.vid)).map(r => ({ r, s: score(r) })).filter(x => x.s >= 0.6).sort((a, b) => b.s - a.s)[0];
   if (!best) return false;
-  t.vid = best.r.vid;
-  save();
+  recordReplacement(t, best.r.vid);
   return true;
+}
+// A replacement is permanent: the song keeps its place in every playlist, but plays the new upload,
+// on all your devices.
+function recordReplacement(t, vid) {
+  t.vid = vid;
+  keep(t.id);
+  const L = S.slog || (S.slog = { liked: {}, disliked: {}, badArtists: {}, plDel: {}, settingsAt: 0 });
+  L.repl = L.repl || {};
+  L.repl[t.id] = [vid, Date.now()];
+  save();
+  scheduleSync();
+}
+// Manual mode: show other versions and let you pick.
+let replFor = null, replWhy = false, replCands = [], replQuery = '';
+async function chooseReplacement(t, why, q) {
+  if (!S.settings.apiKey) { toast('Add your YouTube key in Settings to look for other versions'); if (why) next(false, true); return; }
+  if (!searchesLeft()) { toast("Today's YouTube searches are used up — try again after 10:00"); if (why) next(false, true); return; }
+  replFor = t; replWhy = why;
+  replQuery = q || (t.raw || `${t.artist} ${t.title}`).replace(/[\[\]【】「」『』()（）|]/g, ' ').replace(/\s+/g, ' ').trim();
+  const head = `<h4>${why ? 'This upload can\u2019t play here' : 'Replace with another version'}</h4><p class="sub">Pick a version of \u201c${esc(t.title)}\u201d. Spovi will use it everywhere this song appears, on all your devices.</p>`;
+  sheet(head + '<div class="empty">Searching YouTube\u2026</div>', 'center');
+  let res = [];
+  try { res = await ytSearch(replQuery, 10, true); } catch (e) { toast("Search didn't work: " + e.message); }
+  if (replFor !== t) return;
+  const bad = new Set([...(t.badVids || []), t.vid]);
+  replCands = res.filter(r => !bad.has(r.vid));
+  sheet(head + `<div class="list repl">${replCands.map((r, i) => `<div class="row" data-act="replpick" data-i="${i}">${artHTML(r)}<span class="rt"><b>${esc(r.raw || r.title)}</b><small>${esc(r.channel || r.artist || '')}</small></span></div>`).join('') || '<div class="empty">No other versions found. Try different words.</div>'}</div>
+    <div class="row2" style="padding:8px 20px 0;flex-wrap:wrap"><button class="btn ghost" data-act="replsearch">Search other words</button><button class="btn ghost" data-act="replskip">${why ? 'Skip this song' : 'Cancel'}</button></div>`, 'center');
 }
 async function onYtError(e) {
   if (!isYt()) return;
   const t = cur, code = e.data;
+  if ([100, 101, 150].includes(code) && S.settings.manualReplace) {
+    setPlaying(false, true);
+    t.badVids = [...new Set([...(t.badVids || []), t.vid])].slice(-10);
+    if (document.hidden) { next(false, true); return; } // nobody is looking: just move on
+    chooseReplacement(t, true);
+    return;
+  }
   if ([100, 101, 150].includes(code) && (altTries[t.id] || 0) < 2 && S.settings.apiKey && searchesLeft() > 0) {
     altTries[t.id] = (altTries[t.id] || 0) + 1;
     setPlaying(false, true);
@@ -649,7 +684,7 @@ function refreshUpdUI() { const b = $('#updbox'); if (b) b.outerHTML = updateBox
 /* ================= sync between devices (your own server) ================= */
 // Likes, playlists, "not for me" picks and settings are synced. Each change gets a timestamp
 // (by comparing with a snapshot), so changes from two devices merge instead of overwriting.
-const SYNCED_SETTINGS = ['apiKey', 'smartEvery', 'autoplay', 'discovery'];
+const SYNCED_SETTINGS = ['apiKey', 'smartEvery', 'autoplay', 'discovery', 'manualReplace'];
 const plSig = p => JSON.stringify([p.name, p.ids, p.yt || '']);
 const setSig = () => JSON.stringify(SYNCED_SETTINGS.map(k => S.settings[k]));
 function takeSnap() {
@@ -693,7 +728,7 @@ function exportDoc() {
   const tracks = {};
   for (const id of ids) { const t = S.tracks[id]; if (t && t.kind !== 'file') tracks[id] = t; }
   return {
-    v: 1, tracks, liked: L.liked, disliked: L.disliked, badArtists: L.badArtists,
+    v: 1, tracks, liked: L.liked, disliked: L.disliked, badArtists: L.badArtists, repl: L.repl || {},
     playlists: Object.fromEntries(S.playlists.map(p => [p.id, p])), plDel: L.plDel,
     settings: Object.fromEntries(SYNCED_SETTINGS.map(k => [k, S.settings[k]])), settingsAt: L.settingsAt
   };
@@ -703,6 +738,8 @@ function importDoc(d) {
   for (const id in d.tracks || {}) { const t = d.tracks[id], mine = S.tracks[id]; if (!mine || (!mine.vid && t.vid)) S.tracks[id] = t; }
   const L = S.slog;
   L.liked = d.liked || {}; L.disliked = d.disliked || {}; L.badArtists = d.badArtists || {}; L.plDel = d.plDel || {};
+  L.repl = d.repl || L.repl || {};
+  for (const id in L.repl) { const t = S.tracks[id], v = L.repl[id][0]; if (t && v && t.vid !== v) t.vid = v; }
   S.liked = onIds(L.liked); S.disliked = onIds(L.disliked); S.badArtists = onIds(L.badArtists);
   S.playlists = Object.values(d.playlists || {}).sort((a, b) => (a.c || 0) - (b.c || 0));
   if (d.settings && (d.settingsAt || 0) >= (L.settingsAt || 0)) {
@@ -853,7 +890,7 @@ const VIEWS = {
       : isPl ? `<div class="empty"><b>This playlist is empty</b>Find songs in Search and use ⋮ → Add to playlist.</div><div class="btns" style="justify-content:center"><button class="btn" data-act="tab" data-v="search">Find songs</button></div>`
       : `<div class="empty"><b>Nothing here yet</b></div>`;
     return `<header class="top"><button class="ib" data-act="back" aria-label="Back">${ic('back')}</button></header>
-    <div class="lhead">${big}<h1>${esc(info.name)}</h1><p>${ids.length} songs</p>
+    <div class="lhead">${big}<h1>${esc(info.name)}</h1><p>${ids.length} song${ids.length === 1 ? '' : 's'}</p>
       <div class="acts">${extra}<span class="grow"></span>
         ${ids.length ? `<button class="sbtn" data-act="ctxsmart" data-key="${esc(v.key)}">${ic('sparkle', 18)}Smart shuffle</button>
         <button class="pbtn" data-act="ctxplay" data-key="${esc(v.key)}" aria-label="Play">${ic('play', 30)}</button>` : ''}
@@ -877,6 +914,7 @@ const VIEWS = {
     <div class="box"><h4>Playback</h4>
       ${sw('adblock', 'Block ads', 'Blocks known ad and tracking servers, like a browser blocker. Catches many YouTube ads, not all.')}
       ${sw('autoplay', 'Keep playing', 'When your queue ends, carry on with songs that fit.')}
+      ${sw('manualReplace', 'Manual mode', "When a song can't play here, show other versions so you choose a permanent replacement, instead of Spovi picking one.")}
       <div class="field"><label for="disc">Discover new artists</label>
       <select id="disc">${['Familiar — only artists I know', 'Balanced — some new artists', 'Adventurous — lots of new artists'].map((l, n) => `<option value="${n}"${(s.discovery ?? 1) === n ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="field"><label for="every">Smart shuffle adds a new pick</label>
@@ -1087,6 +1125,8 @@ function trackMenu(id, key, queueU) {
   }
   if (key && key.startsWith('pl:')) items.push({ label: 'Remove from this playlist', icon: 'close', fn: () => { const p = S.playlists.find(x => x.id === key.slice(3)); if (p) p.ids = p.ids.filter(x => x !== id); save(); closeSheet(); render(); } });
   if (t.artist && S.settings.apiKey) items.push({ label: 'More by ' + t.artist, icon: 'person', fn: () => { closeSheet(); closePlayer(); doSearch(t.artist); } });
+  if (t.kind === 'yt' && t.vid) items.push({ label: 'Replace with another version', icon: 'edit', fn: () => chooseReplacement(t, false) });
+  if (t.kind === 'yt' && t.vid && t.id.startsWith('yt:') && t.vid !== t.id.slice(3)) items.push({ label: 'Use the original version', icon: 'history', fn: () => { closeSheet(); recordReplacement(t, t.id.slice(3)); if (cur === t) engineLoad(t); toast('Back to the original upload'); } });
   if (t.kind === 'yt' && t.vid) items.push({ label: 'Open in YouTube', icon: 'open', fn: () => { closeSheet(); A ? A.openUrl('https://www.youtube.com/watch?v=' + t.vid) : open('https://www.youtube.com/watch?v=' + t.vid); } });
   if (t.kind === 'file') items.push({ label: 'Delete from this device', icon: 'trash', danger: true, fn: () => deleteFile(id) });
   items.push({ label: 'Not for me', icon: 'block', fn: () => { if (!S.disliked.includes(id)) S.disliked.push(id); S.liked = S.liked.filter(x => x !== id); save(); closeSheet(); toast("Smart shuffle won't pick this one"); refreshHearts(); } });
@@ -1235,6 +1275,15 @@ document.addEventListener('click', e => {
     case 'mi': { const fn = sheetFns[+d.i]; fn && fn(); break; }
     case 'closesheet': closeSheet(); break;
     case 'checkupd': checkUpdate(true); break;
+    case 'replpick': {
+      const r = replCands[+d.i], t = replFor; if (!r || !t) break;
+      closeSheet(); recordReplacement(t, r.vid);
+      if (cur === t) { engineLoad(t); }
+      toast('Replaced everywhere this song appears');
+      break;
+    }
+    case 'replsearch': { const t = replFor, w = replWhy; ask('Search YouTube for', replQuery, q => { if (q.trim()) chooseReplacement(t, w, q.trim()); }, 'Search'); break; }
+    case 'replskip': { const t = replFor; closeSheet(); replFor = null; if (replWhy && cur === t) next(false, true); break; }
     case 'syncnow': syncNow(true); break;
     case 'syncoff': S.syncCfg = null; saveNow(); render(); toast('Sync turned off on this device'); break;
     case 'installupd': if (A && A.installUpdate) { upd.err = ''; upd.pct = 0; if (view.name !== 'settings') tab('settings'); else refreshUpdUI(); A.installUpdate(); } break;
