@@ -505,6 +505,51 @@ async function resolveLazy(t, explicit) {
   return true;
 }
 
+/* ================= theme picks: search YouTube for what your songs are about ================= */
+// Songs whose "artist" is a channel or a game (covers, game music, Touhou arrangements...) aren't on
+// Deezer, so Spovi also looks at the titles, finds themes that repeat ("touhou", "cover", a game's name)
+// and searches YouTube for more of the same. One search gives up to 50 songs and is reused for a week.
+const STOP = new Set(('the a an of and or in on at to for from by with feat ft featuring vs x official video audio music song songs ' +
+  'lyrics lyric mv pv hd hq 4k full ver version edit extended original soundtrack ost theme main bgm track album remaster remastered ' +
+  'live new my your you me we it is are this that what all one no not be part vol episode ep season opening ending op ed ' +
+  'topic channel 1080p 60fps free download mix').split(' '));
+const STYLES = ['cover', 'covers', 'remix', 'arrange', 'arrangement', 'orchestra', 'orchestral', 'piano', 'jazz', 'metal', 'rock',
+  'lofi', 'chiptune', '8bit', 'acoustic', 'symphonic', 'band', 'guitar', 'violin', 'medley', 'vocal'];
+function themesOf(ids) {
+  const df = {};
+  for (const id of uniq(ids)) {
+    const t = T(id); if (!t) continue;
+    const words = new Set(norm((t.raw || '') + ' ' + t.title).split(' ').filter(w => !STOP.has(w) && !/^\d+$/.test(w) && (w.length > 2 || /[^\x00-\x7f]/.test(w))));
+    for (const w of words) df[w] = (df[w] || 0) + 1;
+  }
+  const n = uniq(ids).length;
+  const ranked = Object.entries(df).filter(([, c]) => c >= Math.max(3, n * 0.08)).sort((a, b) => b[1] - a[1]);
+  const style = ranked.find(([w]) => STYLES.includes(w));
+  const topics = ranked.filter(([w]) => !STYLES.includes(w)).slice(0, 4);
+  return { topics, style: style ? style[0] : '' };
+}
+const kwBusy = {};
+async function themePicks(ids) {
+  const { topics, style } = themesOf(ids);
+  if (!topics.length) return [];
+  // pick one of the top themes (more common = more likely), so different batches explore different themes
+  let r = Math.random() * topics.reduce((a, [, c]) => a + c, 0), k = 0;
+  while (k < topics.length - 1 && (r -= topics[k][1]) > 0) k++;
+  const q = (topics[k][0] + (style && style !== topics[k][0] ? ' ' + style : '')).trim();
+  S.kw = S.kw || {};
+  const c = S.kw[q];
+  if (c && Date.now() - c.ts < 7 * 864e5) return c.ids.filter(T);
+  if (!canDiscover()) return [];
+  // two batches asking at the same moment share one search
+  const res = await (kwBusy[q] || (kwBusy[q] = ytSearch(q, 50, true).finally(() => { setTimeout(() => delete kwBusy[q], 0); })));
+  res.forEach(t => { if (!S.tracks[t.id]) S.tracks[t.id] = t; });
+  S.kw[q] = { ts: Date.now(), ids: res.map(t => t.id) };
+  const keys = Object.keys(S.kw);
+  if (keys.length > 30) keys.sort((a, b) => S.kw[a].ts - S.kw[b].ts).slice(0, keys.length - 30).forEach(x => delete S.kw[x]);
+  save();
+  return S.kw[q].ids;
+}
+
 /* ================= smart shuffle picks ================= */
 function topArtists(ids, n) {
   const c = {};
@@ -555,6 +600,8 @@ async function suggestionsFor(ctxIds, want, exclude = []) {
     }));
   }
   // Out of searches or offline: fall back to YouTube results saved earlier.
+  // what the songs are about (works for covers, game music and YouTube-only artists)
+  try { same = same.concat(shuffleArr(await themePicks(ctxIds)).slice(0, 25)); } catch (e) {}
   if (!same.length) for (const a of artists) if (S.sug[a]) same = same.concat(S.sug[a].ids.filter(T));
   same = shuffleArr(uniq(same)).filter(ok);
   fresh = shuffleArr(uniq(fresh)).filter(ok);
