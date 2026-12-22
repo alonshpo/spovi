@@ -142,6 +142,7 @@ ipcMain.on('takeMigration', e => {
 
 /* ---------- window ---------- */
 let win = null;
+let opened = false;   // true once the real window exists
 const js = code => { if (win && !win.isDestroyed()) win.webContents.executeJavaScript(`window.app&&${code}`).catch(() => {}); };
 
 function createWindow() {
@@ -151,6 +152,7 @@ function createWindow() {
     icon: path.join(__dirname, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: false }
   });
+  opened = true;
   Menu.setApplicationMenu(null);
   win.loadURL(ORIGIN + '/index.html');
   // Links open in your normal browser.
@@ -184,7 +186,8 @@ app.whenReady().then(() => {
   for (const [k, cmd] of Object.entries(keys)) { try { globalShortcut.register(k, () => js(`app.remote('${cmd}')`)); } catch (e) {} }
 });
 app.on('will-quit', () => globalShortcut.unregisterAll());
-app.on('window-all-closed', () => app.quit());
+// Moving the library uses a hidden window before the real one; closing that must not quit Spovi.
+app.on('window-all-closed', () => { if (opened) app.quit(); });
 
 /* ---------- bridge (same calls as the Android app) ---------- */
 ipcMain.on('importFiles', async () => {

@@ -60,6 +60,8 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm version "1.0.${{ github.run_number }}" --no-git-tag-version
       - run: npx electron-builder --win --publish never
+      - name: Check the built app actually opens
+        run: node smoke.js dist/win-unpacked/Spovi.exe
       - uses: actions/upload-artifact@v4
         with:
           name: windows
