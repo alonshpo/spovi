@@ -51,6 +51,8 @@ function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.ad
 
 /* ================= store ================= */
 const KEY = 'groove.v1';
+// Windows app: bring the library over once from its old local address
+try { const m = window.Android && window.Android.takeMigration && window.Android.takeMigration(); if (m && !localStorage.getItem(KEY)) localStorage.setItem(KEY, m); } catch (e) {}
 const defaults = () => ({ tracks: {}, liked: [], playlists: [], history: [], stats: {}, disliked: [], sug: {},
   settings: { apiKey: '', adblock: true, smartEvery: 3, autoplay: true, discovery: 1, pauseOnOutput: true }, session: null, badArtists: [], dz: { a: {}, top: {}, rel: {} }, quota: null });
 const S = (() => {

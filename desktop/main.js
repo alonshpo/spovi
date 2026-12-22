@@ -3,6 +3,7 @@ const { app, BrowserWindow, session, net, shell, clipboard, dialog, ipcMain, glo
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+const https = require('https');
 const crypto = require('crypto');
 const { shouldBlock } = require('./adblock');
 
@@ -12,17 +13,26 @@ try { autoUpdater = require('electron-updater').autoUpdater; } catch (e) {}
 // Media keys go to Spovi (play/pause, next, previous) instead of the YouTube player inside it.
 app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling,MediaSessionService');
 
-// Spovi used to be called Spovi: keep using the same data folder so your library stays.
+// Data folder. (Spovi was called Groove before; its older library is in the "Groove" folder and is
+// brought over once if this one is empty.)
 app.setPath('userData', path.join(app.getPath('appData'), 'Spovi'));
+const OLD_DATA = path.join(app.getPath('appData'), 'Groove');
+
+// Look like normal Chrome to YouTube, not "Electron".
+app.userAgentFallback = app.userAgentFallback.replace(/ Electron\/\S+/, '').replace(/ (spovi|Spovi|groove|Groove)\/\S+/, '');
 
 if (!app.requestSingleInstanceLock()) { app.quit(); return; }
 // Matches the installer's shortcut so Windows shows Spovi's own icon on the taskbar.
 app.setAppUserModelId('app.groove');
 
-// The player is served from a fixed local address so YouTube's player accepts it
-// and your library (saved in the browser storage of that address) stays put.
-const PORT = 47821;
-const ORIGIN = `http://127.0.0.1:${PORT}`;
+// The player runs at a secure (https) address, the same one the Android app uses, because some record
+// labels block their videos on plain local addresses like http://127.0.0.1. The name points to this
+// computer only inside Spovi, and Spovi trusts its own certificate for it.
+const HOST = 'appassets.androidplatform.net';
+const PORT = 47821;        // old address, kept only to move your library over
+const HTTPS_PORT = 47822;
+const ORIGIN = `https://${HOST}:${HTTPS_PORT}`;
+app.commandLine.appendSwitch('host-resolver-rules', `MAP ${HOST} 127.0.0.1`);
 const WEB = app.isPackaged ? path.join(process.resourcesPath, 'web') : path.join(__dirname, '..', 'app', 'src', 'main', 'assets');
 const DATA = app.getPath('userData');
 const MUSIC = path.join(DATA, 'music');
@@ -62,7 +72,7 @@ function serveFile(file, req, res) {
     fs.createReadStream(file, { start, end }).pipe(res);
   });
 }
-const server = http.createServer((req, res) => {
+function handle(req, res) {
   let p;
   try { p = decodeURIComponent(new URL(req.url, ORIGIN).pathname); } catch (e) { res.writeHead(400); res.end(); return; }
   if (p.startsWith('/music/')) return serveFile(path.join(MUSIC, path.basename(p)), req, res);
@@ -70,6 +80,64 @@ const server = http.createServer((req, res) => {
   const file = path.normalize(path.join(WEB, p));
   if (!file.startsWith(WEB + path.sep)) { res.writeHead(404); res.end(); return; }
   serveFile(file, req, res);
+}
+// tiny page that reads the library saved at the old address (used once, when moving it)
+const EXPORT_PAGE = '<!DOCTYPE html><script>try{Android.exportStorage(localStorage.getItem("groove.v1")||"")}catch(e){Android.exportStorage("")}</script>';
+const server = http.createServer((req, res) => {
+  if (req.url.split('?')[0] === '/__export') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(EXPORT_PAGE); return; }
+  handle(req, res);
+});
+
+/* ---------- certificate for the secure local address (made once, kept in the data folder) ---------- */
+async function tlsCreds() {
+  const kf = path.join(DATA, 'tls-key.pem'), cf = path.join(DATA, 'tls-cert.pem');
+  try { return { key: fs.readFileSync(kf), cert: fs.readFileSync(cf) }; } catch (e) {}
+  const selfsigned = require('selfsigned');
+  const p = await selfsigned.generate([{ name: 'commonName', value: HOST }], {
+    days: 3650, keySize: 2048, algorithm: 'sha256',
+    extensions: [{ name: 'subjectAltName', altNames: [{ type: 2, value: HOST }] }]
+  });
+  fs.writeFileSync(kf, p.private); fs.writeFileSync(cf, p.cert);
+  return { key: p.private, cert: p.cert };
+}
+app.on('certificate-error', (e, wc, url, err, cert, cb) => {
+  let host = '';
+  try { host = new URL(url).hostname; } catch (er) {}
+  if (host === HOST) { e.preventDefault(); cb(true); } else cb(false);
+});
+
+/* ---------- moving the library from the old address (once) ---------- */
+let migrationData = null;
+function exportFrom(sess) {
+  return new Promise(resolve => {
+    let done = false, w = null;
+    const finish = v => {
+      if (done) return; done = true;
+      ipcMain.removeListener('exportStorage', onData);
+      try { w && w.destroy(); } catch (er) {}
+      resolve(v);   // null = couldn't read it
+    };
+    const onData = (e, d) => { if (w && e.sender === w.webContents) finish(d || ''); };
+    ipcMain.on('exportStorage', onData);
+    try {
+      w = new BrowserWindow({ show: false, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, session: sess } });
+      w.loadURL(`http://127.0.0.1:${PORT}/__export`).catch(() => finish(null));
+    } catch (er) { finish(null); }
+    setTimeout(() => finish(null), 8000);
+  });
+}
+async function prepareMigration() {
+  if (settings.movedToHttps) return;
+  let data = await exportFrom(session.defaultSession);
+  if (data === '' && fs.existsSync(OLD_DATA) && typeof session.fromPath === 'function') {
+    try { data = await exportFrom(session.fromPath(OLD_DATA)); } catch (e) { data = null; }
+  }
+  migrationData = data; // null if it couldn't be read: try again next time
+}
+ipcMain.on('takeMigration', e => {
+  e.returnValue = migrationData || '';
+  if (migrationData !== null) { settings.movedToHttps = true; saveSettings(); }
+  migrationData = null;
 });
 
 /* ---------- window ---------- */
@@ -99,11 +167,19 @@ app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(
 
 app.whenReady().then(() => {
   session.defaultSession.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (d, cb) => cb({ cancel: !!settings.adblock && shouldBlock(d.url) }));
-  server.on('error', err => {
-    dialog.showErrorBox('Spovi', `Spovi couldn't start because port ${PORT} is in use by another program.\n\n${err.message}`);
+  const fail = err => {
+    dialog.showErrorBox('Spovi', `Spovi couldn't start because a port it needs is in use by another program.\n\n${err.message}`);
     app.quit();
+  };
+  server.on('error', fail);
+  server.listen(PORT, '127.0.0.1', async () => {
+    try {
+      const secure = https.createServer(await tlsCreds(), handle);
+      secure.on('error', fail);
+      await prepareMigration();
+      secure.listen(HTTPS_PORT, '127.0.0.1', createWindow);
+    } catch (e) { fail(e); }
   });
-  server.listen(PORT, '127.0.0.1', createWindow);
   const keys = { MediaPlayPause: 'toggle', MediaNextTrack: 'next', MediaPreviousTrack: 'prev', MediaStop: 'pause' };
   for (const [k, cmd] of Object.entries(keys)) { try { globalShortcut.register(k, () => js(`app.remote('${cmd}')`)); } catch (e) {} }
 });

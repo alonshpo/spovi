@@ -15,5 +15,7 @@ contextBridge.exposeInMainWorld('Android', {
   appVersion: () => ipcRenderer.sendSync('appVersion'),
   checkUpdate: () => send('checkUpdate'),
   installUpdate: () => send('installUpdate'),
+  exportStorage: data => send('exportStorage', String(data)),
+  takeMigration: () => ipcRenderer.sendSync('takeMigration'),
   platform: 'desktop'
 });
