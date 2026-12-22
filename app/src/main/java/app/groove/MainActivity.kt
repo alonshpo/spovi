@@ -41,6 +41,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var web: PlayerWebView
+    private var outputs: AudioOutputWatcher? = null
     private val musicDir by lazy { File(filesDir, "music").apply { mkdirs() } }
     private val prefs by lazy { getSharedPreferences("groove", MODE_PRIVATE) }
     @Volatile private var pendingShare: String = ""
@@ -111,6 +112,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         web.addJavascriptInterface(Bridge(), "Android")
+
+        outputs = AudioOutputWatcher(this) { connected ->
+            runOnUiThread { web.evaluateJavascript("window.app&&app.outputChanged($connected)", null) }
+        }.also { it.start() }
 
         Remote.handler = { cmd ->
             runOnUiThread {
@@ -312,6 +317,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        outputs?.stop()
         Remote.handler = null
         stopService(Intent(this, PlaybackService::class.java))
         (web.parent as? ViewGroup)?.removeView(web)

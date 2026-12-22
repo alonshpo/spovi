@@ -52,7 +52,7 @@ function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.ad
 /* ================= store ================= */
 const KEY = 'groove.v1';
 const defaults = () => ({ tracks: {}, liked: [], playlists: [], history: [], stats: {}, disliked: [], sug: {},
-  settings: { apiKey: '', adblock: true, smartEvery: 3, autoplay: true, discovery: 1 }, session: null, badArtists: [], dz: { a: {}, top: {}, rel: {} }, quota: null });
+  settings: { apiKey: '', adblock: true, smartEvery: 3, autoplay: true, discovery: 1, pauseOnOutput: true }, session: null, badArtists: [], dz: { a: {}, top: {}, rel: {} }, quota: null });
 const S = (() => {
   try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && d.tracks) { const s = Object.assign(defaults(), d); s.settings = Object.assign(defaults().settings, d.settings); return s; } } catch (e) {}
   return defaults();
@@ -955,6 +955,7 @@ const VIEWS = {
     <div class="box"><h4>Playback</h4>
       ${sw('adblock', 'Block ads', 'Blocks known ad and tracking servers, like a browser blocker. Catches many YouTube ads, not all.')}
       ${sw('autoplay', 'Keep playing', 'When your queue ends, carry on with songs that fit.')}
+      ${sw('pauseOnOutput', 'Pause when headphones change', 'Pause when Bluetooth or wired headphones connect or disconnect, so music never suddenly plays out loud.')}
       ${sw('manualReplace', 'Manual mode', "When a song can't play here, show other versions so you choose a permanent replacement, instead of Spovi picking one.")}
       <div class="field"><label for="disc">Discover new artists</label>
       <select id="disc">${['Familiar — only artists I know', 'Balanced — some new artists', 'Adventurous — lots of new artists'].map((l, n) => `<option value="${n}"${(s.discovery ?? 1) === n ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
@@ -1471,6 +1472,12 @@ window.app = {
     if (view.name === 'list' && view.key === 'files') render(); else go({ name: 'list', key: 'files' });
   },
   shared: handleShared,
+  // headphones / Bluetooth connected or disconnected
+  outputChanged(connected) {
+    if (S.settings.pauseOnOutput === false || !cur || !playing) return;
+    engPause();
+    toast(connected ? 'Paused — headphones connected' : 'Paused — headphones disconnected');
+  },
   updateInfo(i) {
     upd.checking = false; upd.info = i; S.updChecked = Date.now(); save();
     if (upd.manual && i.ok && !i.available) toast("You're on the newest version");
@@ -1491,6 +1498,21 @@ $('#miniLike').innerHTML = ic('heartO'); setPlaying(false, true);
 $('#bQueue').innerHTML = ic('queue'); $('#bAddPl').innerHTML = ic('add') ; $('#qClose').innerHTML = ic('close');
 $('#miniPrev').innerHTML = ic('prev'); $('#miniNext').innerHTML = ic('next');
 A?.setAdblock(!!S.settings.adblock);
+// On the computer (and in a browser) watch for audio outputs appearing or disappearing.
+// The Android app reports this itself.
+if ((!A || A.platform === 'desktop') && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+  const outs = async () => (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audiooutput').map(d => d.deviceId + '|' + d.label).sort().join(',');
+  let lastOuts = null;
+  outs().then(v => { lastOuts = v; }).catch(() => {});
+  navigator.mediaDevices.addEventListener('devicechange', async () => {
+    let v; try { v = await outs(); } catch (e) { return; }
+    if (lastOuts !== null && v !== lastOuts) {
+      const more = v.split(',').length > lastOuts.split(',').length;
+      window.app.outputChanged(more);
+    }
+    lastOuts = v;
+  });
+}
 pruneDz();
 try { if (stamp()) saveNow(); else localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
 setTimeout(() => syncNow(false), 1500);
