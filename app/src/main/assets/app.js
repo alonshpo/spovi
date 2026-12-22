@@ -346,6 +346,7 @@ function playAt(i, start = 0, auto = true, explicit = false) {
   updateNow(); saveSession();
   if (auto) sendNowPlaying(true);
   if (Q.idx >= Q.list.length - 2 && S.settings.autoplay && Q.shuffle === 'smart') topUp();
+  else if (Q.shuffle === 'smart') ensurePicks();
 }
 function pushHistory(id) { S.history = [id, ...S.history.filter(x => x !== id)].slice(0, 200); save(); }
 function finishCurrent(reason) {
@@ -581,8 +582,9 @@ async function refreshSmart() {
   Q.list = head.concat(rest);
   if (Q.shuffle !== 'smart' || !Q.orig.length) { renderQueue(); return; }
   const every = +S.settings.smartEvery || 3;
-  const need = Math.min(60, Math.ceil(rest.length / every) + 2);
-  const picks = await suggestionsFor(Q.orig, need);
+  // first batch: picks for the next ~45 songs; ensurePicks() keeps adding more as you listen
+  const need = Math.min(15, Math.ceil(rest.length / every) + 1);
+  const picks = await suggestionsFor(rest.slice(0, 45).map(x => x.id), need, Q.orig);
   if (tok !== smartTok || Q.shuffle !== 'smart') return;
   const h2 = Q.list.slice(0, Q.idx + 1);
   rest = Q.list.slice(Q.idx + 1).filter(x => !x.sug);
@@ -593,6 +595,37 @@ async function refreshSmart() {
   }
   Q.list = h2.concat(out);
   saveSession(); renderQueue();
+  ensurePicks();
+}
+// Keeps smart shuffle going: when the picks coming up run low, find more based on the
+// songs that are about to play, never repeating a pick from this session.
+let picking = false;
+async function ensurePicks() {
+  if (Q.shuffle !== 'smart' || picking || !Q.orig.length) return;
+  const every = +S.settings.smartEvery || 3;
+  const tailInfo = () => {
+    const ahead = Q.list.slice(Q.idx + 1);
+    let last = -1; ahead.forEach((x, i) => { if (x.sug) last = i; });
+    return { start: Q.idx + 1 + last + 1, plain: ahead.slice(last + 1).filter(x => !x.sug && !x.q).length };
+  };
+  const before = tailInfo();
+  if (before.plain < every * 4) return; // still enough picks coming up
+  picking = true;
+  try {
+    const window = Q.list.slice(before.start, before.start + 30).filter(x => !x.sug).map(x => x.id);
+    const used = Q.list.filter(x => x.sug).map(x => x.id);
+    const picks = await suggestionsFor(window, Math.min(15, Math.ceil(before.plain / every)), [...Q.orig, ...used]);
+    if (!picks.length || Q.shuffle !== 'smart') return;
+    const { start } = tailInfo();
+    const head = Q.list.slice(0, start), out = [];
+    let n = 0, k = 0;
+    for (const x of Q.list.slice(start)) {
+      out.push(x);
+      if (!x.sug && !x.q && ++n % every === 0 && k < picks.length) { keep(picks[k]); out.push({ id: picks[k++], sug: true, u: uid() }); }
+    }
+    Q.list = head.concat(out);
+    saveSession(); renderQueue(true);
+  } catch (e) {} finally { picking = false; }
 }
 async function moreLikeThis(n) {
   const seed = uniq(Q.list.slice(-25).map(x => x.id));
