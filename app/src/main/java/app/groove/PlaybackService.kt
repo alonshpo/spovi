@@ -8,8 +8,13 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -17,10 +22,13 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat.MediaStyle
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
 
 /**
  * Keeps Spovi playing in the background and shows the media notification
- * with lock-screen and headphone controls.
+ * with lock-screen and headphone controls, the song's cover, and a timeline you can drag.
  */
 class PlaybackService : Service() {
 
@@ -30,15 +38,18 @@ class PlaybackService : Service() {
 
         @Volatile private var instance: PlaybackService? = null
 
-        fun update(ctx: Context, title: String, artist: String, playing: Boolean) {
+        fun update(ctx: Context, title: String, artist: String, playing: Boolean, posMs: Long, durMs: Long, art: String) {
             val running = instance
             if (running != null) {
-                running.show(title, artist, playing)
+                running.show(title, artist, playing, posMs, durMs, art)
             } else if (playing) {
                 val i = Intent(ctx, PlaybackService::class.java)
                     .putExtra("title", title)
                     .putExtra("artist", artist)
                     .putExtra("playing", true)
+                    .putExtra("pos", posMs)
+                    .putExtra("dur", durMs)
+                    .putExtra("art", art)
                 try {
                     ContextCompat.startForegroundService(ctx, i)
                 } catch (_: Exception) {
@@ -48,9 +59,15 @@ class PlaybackService : Service() {
     }
 
     private lateinit var session: MediaSessionCompat
+    private val main = Handler(Looper.getMainLooper())
     private var title = ""
     private var artist = ""
     private var playing = false
+    private var posMs = 0L
+    private var durMs = 0L
+    private var artUrl = ""
+    private var artBitmap: Bitmap? = null
+    private var artLoading = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -70,6 +87,12 @@ class PlaybackService : Service() {
                 override fun onSkipToNext() = Remote.send("next")
                 override fun onSkipToPrevious() = Remote.send("prev")
                 override fun onStop() = Remote.send("pause")
+                override fun onSeekTo(pos: Long) {
+                    // show the new position right away; the player confirms it a moment later
+                    posMs = pos
+                    publish()
+                    Remote.send("seek:$pos")
+                }
             })
             isActive = true
         }
@@ -77,36 +100,91 @@ class PlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.hasExtra("title") == true) {
-            title = intent.getStringExtra("title") ?: ""
-            artist = intent.getStringExtra("artist") ?: ""
-            playing = intent.getBooleanExtra("playing", false)
+            show(
+                intent.getStringExtra("title") ?: "",
+                intent.getStringExtra("artist") ?: "",
+                intent.getBooleanExtra("playing", false),
+                intent.getLongExtra("pos", 0),
+                intent.getLongExtra("dur", 0),
+                intent.getStringExtra("art") ?: ""
+            )
+        } else {
+            publish()
         }
-        show(title, artist, playing)
         intent?.getStringExtra("cmd")?.let { Remote.send(it) }
         return START_NOT_STICKY
     }
 
-    fun show(t: String, a: String, p: Boolean) {
+    fun show(t: String, a: String, p: Boolean, pos: Long, dur: Long, art: String) {
         title = t
         artist = a
         playing = p
-        session.setMetadata(
-            MediaMetadataCompat.Builder()
-                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, t)
-                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, a)
-                .build()
-        )
+        posMs = pos.coerceAtLeast(0)
+        durMs = dur.coerceAtLeast(0)
+        if (art != artUrl) {
+            artUrl = art
+            artBitmap = null
+            loadArt(art)
+        }
+        publish()
+    }
+
+    /** Downloads the cover in the background and crops YouTube's black bars off. */
+    private fun loadArt(url: String) {
+        if (url.isEmpty() || !url.startsWith("https://")) return
+        artLoading = url
+        thread {
+            val bmp = try {
+                val c = URL(url).openConnection() as HttpURLConnection
+                c.connectTimeout = 8000
+                c.readTimeout = 8000
+                val raw = c.inputStream.use { BitmapFactory.decodeStream(it) }
+                c.disconnect()
+                raw?.let { squareCover(it) }
+            } catch (_: Exception) {
+                null
+            }
+            main.post {
+                if (artLoading == url && artUrl == url && bmp != null) {
+                    artBitmap = bmp
+                    publish()
+                }
+            }
+        }
+    }
+
+    private fun squareCover(src: Bitmap): Bitmap {
+        val w = src.width
+        val h = src.height
+        // YouTube's 4:3 thumbnails hold a 16:9 picture with black bars above and below
+        val contentH = if (w * 3 == h * 4) w * 9 / 16 else h
+        val side = minOf(w, contentH)
+        val x = (w - side) / 2
+        val y = (h - side) / 2
+        val sq = Bitmap.createBitmap(src, x, y, side, side)
+        return if (side > 512) Bitmap.createScaledBitmap(sq, 512, 512, true) else sq
+    }
+
+    private fun publish() {
+        val meta = MediaMetadataCompat.Builder()
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
+        if (durMs > 0) meta.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durMs)
+        artBitmap?.let { meta.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) }
+        session.setMetadata(meta.build())
         session.setPlaybackState(
             PlaybackStateCompat.Builder()
                 .setActions(
                     PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or
                         PlaybackStateCompat.ACTION_PLAY_PAUSE or PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
-                        PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
+                        PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or PlaybackStateCompat.ACTION_SEEK_TO
                 )
+                // Android moves the timeline forward by itself from this position and speed
                 .setState(
-                    if (p) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
-                    PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN,
-                    1f
+                    if (playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
+                    posMs,
+                    if (playing) 1f else 0f,
+                    SystemClock.elapsedRealtime()
                 )
                 .build()
         )
@@ -135,6 +213,7 @@ class PlaybackService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_note)
+            .setLargeIcon(artBitmap)
             .setContentTitle(title.ifEmpty { "Spovi" })
             .setContentText(artist)
             .setContentIntent(open)

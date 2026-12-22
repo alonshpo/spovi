@@ -115,6 +115,9 @@ class MainActivity : AppCompatActivity() {
         Remote.handler = { cmd ->
             runOnUiThread {
                 if (cmd in Remote.COMMANDS) web.evaluateJavascript("window.app&&app.remote('$cmd')", null)
+                else if (cmd.startsWith("seek:")) cmd.substring(5).toLongOrNull()?.let { ms ->
+                    web.evaluateJavascript("window.app&&app.remote('seek',$ms)", null)
+                }
             }
         }
 
@@ -196,8 +199,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun nowPlaying(title: String, artist: String, playing: Boolean) {
-            runOnUiThread { PlaybackService.update(this@MainActivity, title, artist, playing) }
+        fun nowPlaying(title: String, artist: String, playing: Boolean, posMs: Double, durMs: Double, art: String) {
+            runOnUiThread { PlaybackService.update(this@MainActivity, title, artist, playing, posMs.toLong(), durMs.toLong(), art) }
         }
 
         @JavascriptInterface

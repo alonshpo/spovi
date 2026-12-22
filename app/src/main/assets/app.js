@@ -259,13 +259,21 @@ audio.addEventListener('pause', () => { if (cur && !isYt() && audio.src) setPlay
 audio.addEventListener('ended', () => { if (cur && !isYt()) { setPlaying(false); next(false); } });
 audio.addEventListener('error', () => { if (cur && !isYt() && audio.src) { toast("Couldn't open that file — skipping"); setTimeout(() => next(false, true), 900); } });
 
+// Tells the phone's lock screen / notification what's playing: title, artist, cover, length and position.
+let npDur = 0;
+function npArt(t) { return t.dz && t.thumb ? t.thumb : t.vid ? `https://i.ytimg.com/vi/${t.vid}/hqdefault.jpg` : ''; }
+function sendNowPlaying(forcePlaying) {
+  if (!cur || !A) return;
+  npDur = engDur();
+  A.nowPlaying(cur.title || '', cur.artist || '', forcePlaying || playing, Math.round(engTime() * 1000), Math.round(npDur * 1000), npArt(cur));
+}
 function setPlaying(p, silent) {
   playing = p;
   document.body.classList.toggle('playing', p);
   const icon = ic(p ? 'pause' : 'play');
   $('#bPlay').innerHTML = icon; $('#miniPlay').innerHTML = icon;
   $('#bPlay').setAttribute('aria-label', p ? 'Pause' : 'Play');
-  if (!silent && cur) A?.nowPlaying(cur.title || '', cur.artist || '', p);
+  if (!silent && cur) sendNowPlaying();
 }
 
 /* ================= queue ================= */
@@ -336,7 +344,7 @@ function playAt(i, start = 0, auto = true, explicit = false) {
   navDir = 0;
   if (auto) pushHistory(t.id);
   updateNow(); saveSession();
-  if (auto) A?.nowPlaying(t.title || '', t.artist || '', true);
+  if (auto) sendNowPlaying(true);
   if (Q.idx >= Q.list.length - 2 && S.settings.autoplay && Q.shuffle === 'smart') topUp();
 }
 function pushHistory(id) { S.history = [id, ...S.history.filter(x => x !== id)].slice(0, 200); save(); }
@@ -1359,7 +1367,7 @@ document.addEventListener('change', e => {
 });
 const seek = $('#seek');
 seek.addEventListener('input', () => { dragging = true; const d = engDur(); seek.style.setProperty('--p', seek.value / 10 + '%'); $('#tCur').textContent = fmt(seek.value / 1000 * d); });
-seek.addEventListener('change', () => { engSeek(seek.value / 1000 * engDur()); dragging = false; });
+seek.addEventListener('change', () => { engSeek(seek.value / 1000 * engDur()); dragging = false; setTimeout(() => sendNowPlaying(), 400); });
 // swipe down on the player to close it
 let ty = null;
 $('#player').addEventListener('touchstart', e => { ty = e.target.closest('#seek,#swipe,.meta') || $('#player').scrollTop > 0 ? null : e.touches[0].clientY; }, { passive: true });
@@ -1406,9 +1414,10 @@ swipeable($('#miniOpen'), $('#miniOpen'), () => next(true), swipePrev);
 
 /* ================= app API (used by Android) ================= */
 window.app = {
-  remote(cmd) {
+  remote(cmd, arg) {
     if (cmd === 'play') engPlay(); else if (cmd === 'pause') engPause(); else if (cmd === 'toggle') togglePlay();
     else if (cmd === 'next') next(true); else if (cmd === 'prev') prev();
+    else if (cmd === 'seek' && cur) { engSeek(Math.max(0, +arg || 0) / 1000); setTimeout(() => sendNowPlaying(), 400); }
   },
   back() {
     if (!$('#sheet').hidden) { closeSheet(); return true; }
@@ -1469,6 +1478,7 @@ setInterval(() => {
   if (playing) listened += Math.min(5, (now - last) / 1000);
   last = now;
   drawProgress();
+  if (cur && playing && engDur() && Math.abs(engDur() - npDur) > 1) sendNowPlaying(); // length became known
   if (cur && playing && now - lastSess > 10000) { saveSession(); lastSess = now; }
 }, 500);
 addEventListener('pagehide', () => { saveSession(); saveNow(); });
