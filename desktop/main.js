@@ -223,6 +223,18 @@ ipcMain.on('httpGet', async (e, id, url) => {
   js(`app.httpDone(${id},${ok},${JSON.stringify(body)})`);
 });
 
+// Only for signing in to YouTube: Google's two sign-in addresses, nothing else.
+ipcMain.on('httpPost', async (e, id, url, form) => {
+  let ok = false, body = '';
+  if (url === 'https://oauth2.googleapis.com/device/code' || url === 'https://oauth2.googleapis.com/token') {
+    try {
+      const r = await net.fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: form });
+      body = await r.text(); ok = !!body;
+    } catch (err) {}
+  }
+  js(`app.httpDone(${id},${ok},${JSON.stringify(body)})`);
+});
+
 /* ---------- updates from the GitHub Releases page ---------- */
 const buildOf = v => +String(v || '').split('.').pop() || 0;
 ipcMain.on('appVersion', e => { e.returnValue = buildOf(app.getVersion()); });

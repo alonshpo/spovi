@@ -790,7 +790,8 @@ function refreshUpdUI() { const b = $('#updbox'); if (b) b.outerHTML = updateBox
 // (by comparing with a snapshot), so changes from two devices merge instead of overwriting.
 const SYNCED_SETTINGS = ['apiKey', 'smartEvery', 'autoplay', 'discovery', 'manualReplace'];
 const plSig = p => JSON.stringify([p.name, p.ids, p.yt || '']);
-const setSig = () => JSON.stringify(SYNCED_SETTINGS.map(k => S.settings[k]));
+const YT_SETTINGS = ['ytCid', 'ytSec'];   // the Google client, so other devices only need to press Connect
+const setSig = () => JSON.stringify([...SYNCED_SETTINGS, ...(S.settings.ytCid ? YT_SETTINGS : [])].map(k => S.settings[k]));
 function takeSnap() {
   S.snap = { liked: S.liked.slice(), disliked: S.disliked.slice(), badArtists: (S.badArtists || []).slice(),
     pl: Object.fromEntries(S.playlists.map(p => [p.id, plSig(p)])), settings: setSig() };
@@ -834,7 +835,7 @@ function exportDoc() {
   return {
     v: 1, tracks, liked: L.liked, disliked: L.disliked, badArtists: L.badArtists, repl: L.repl || {},
     playlists: Object.fromEntries(S.playlists.map(p => [p.id, p])), plDel: L.plDel,
-    settings: Object.fromEntries(SYNCED_SETTINGS.map(k => [k, S.settings[k]])), settingsAt: L.settingsAt
+    settings: Object.fromEntries([...SYNCED_SETTINGS, ...YT_SETTINGS].map(k => [k, S.settings[k]])), settingsAt: L.settingsAt
   };
 }
 const onIds = log => Object.entries(log || {}).filter(([, v]) => v[0]).sort((a, b) => b[1][1] - a[1][1]).map(([k]) => k);
@@ -847,7 +848,7 @@ function importDoc(d) {
   S.liked = onIds(L.liked); S.disliked = onIds(L.disliked); S.badArtists = onIds(L.badArtists);
   S.playlists = Object.values(d.playlists || {}).sort((a, b) => (a.c || 0) - (b.c || 0));
   if (d.settings && (d.settingsAt || 0) >= (L.settingsAt || 0)) {
-    for (const k of SYNCED_SETTINGS) if (d.settings[k] !== undefined) S.settings[k] = d.settings[k];
+    for (const k of [...SYNCED_SETTINGS, ...YT_SETTINGS]) if (d.settings[k] !== undefined) S.settings[k] = d.settings[k];
     L.settingsAt = d.settingsAt || 0;
   }
   takeSnap();
@@ -1014,6 +1015,17 @@ const VIEWS = {
       <li>Copy it and paste it below. You get roughly 100 searches a day for free.</li></ol>
       <form id="keyf" class="field"><label for="apikey">Your key</label><input id="apikey" value="${esc(s.apiKey)}" placeholder="AIza…" autocomplete="off" spellcheck="false">
       <div class="btns"><button class="btn">Save key</button>${s.apiKey ? '<button type="button" class="btn ghost" data-act="testkey">Test it</button>' : ''}</div></form>
+    </div>
+    <div class="box" id="ytbox"><h4>YouTube account</h4>
+      ${ytOn() ? `<p>Connected on this device. In a playlist copied from YouTube, use ⋮ → <b>Sync to YouTube</b>.</p><div class="btns"><button class="btn ghost" data-act="ytoff">Disconnect</button></div>` : `
+      <p>Only needed for <b>Sync to YouTube</b>, which changes your playlists there. ${s.ytCid ? 'Your Google client is saved, so just connect.' : 'One-time setup, in the same Google Cloud project as your key:'}</p>
+      ${s.ytCid ? '' : `<ol><li>Open <a href="https://console.cloud.google.com/auth/overview" data-act="ext">Google Auth Platform</a> → <b>Get started</b>. Name it Spovi, choose <b>External</b>, and finish.</li>
+      <li>Under <a href="https://console.cloud.google.com/auth/audience" data-act="ext">Audience</a>, press <b>Publish app</b>. If Google won't let you, add your own email under Test users instead; you'll then need to reconnect every 7 days.</li>
+      <li>Under <a href="https://console.cloud.google.com/auth/clients" data-act="ext">Clients</a> → <b>Create client</b>, choose <b>TVs and Limited Input devices</b>.</li>
+      <li>Copy the client ID and client secret here.</li></ol>`}
+      <form id="ytf" class="field"><label for="ytCid">Client ID</label><input id="ytCid" value="${esc(s.ytCid || '')}" placeholder="…apps.googleusercontent.com" autocomplete="off" spellcheck="false">
+      <label for="ytSec">Client secret</label><input id="ytSec" type="password" value="${esc(s.ytSec || '')}" autocomplete="off" spellcheck="false">
+      <div class="btns"><button class="btn">Connect YouTube</button></div></form>`}
     </div>
     <div class="box"><h4>Playback</h4>
       ${sw('adblock', 'Block ads', 'Blocks known ad and tracking servers, like a browser blocker. Catches many YouTube ads, not all.')}
@@ -1264,57 +1276,245 @@ function handleShared(text) {
 /* ================= import a YouTube playlist ================= */
 // Reading playlists uses YouTube's separate 10,000-a-day allowance, not your 100 searches.
 const parseList = s => { const m = String(s || '').match(/[?&]list=([\w-]+)/); return m ? m[1] : null; };
-async function ytApi(path, params) {
-  const k = S.settings.apiKey.trim();
-  if (!k) throw new Error('nokey');
-  const r = await fetch(`https://www.googleapis.com/youtube/v3/${path}?` + new URLSearchParams(Object.assign({}, params, { key: k })));
-  const j = await r.json();
-  if (j.error) throw new Error(j.error.errors?.[0]?.reason || j.error.message || 'error');
+async function ytApi(path, params, opt = {}) {
+  const k = (S.settings.apiKey || '').trim();
+  const headers = {}, q = Object.assign({}, params);
+  let tok = '';
+  if (ytOn()) { try { tok = await ytToken(); } catch (e) { if (opt.auth) throw e; } }
+  if (tok) headers.Authorization = 'Bearer ' + tok;
+  else if (opt.auth) throw new Error('noauth');
+  else if (!k) throw new Error('nokey');
+  else q.key = k;
+  if (opt.body) headers['Content-Type'] = 'application/json';
+  const r = await fetch(`https://www.googleapis.com/youtube/v3/${path}?` + new URLSearchParams(q),
+    { method: opt.method || 'GET', headers, body: opt.body ? JSON.stringify(opt.body) : undefined });
+  const txt = await r.text();
+  let j = {};
+  try { j = txt ? JSON.parse(txt) : {}; } catch (e) {}
+  if (j.error || !r.ok) {
+    const er = new Error(j.error?.errors?.[0]?.reason || j.error?.message || 'error ' + r.status);
+    er.status = r.status; throw er;
+  }
   return j;
+}
+
+/* ---------- your YouTube account (only needed to change playlists on YouTube) ---------- */
+// Google's "enter this code" sign-in: Spovi never sees your password. The sign-in stays on this device.
+const ytOn = () => !!(S.ytAuth && S.ytAuth.rt && S.settings.ytCid);
+function gPost(url, params) {
+  const body = new URLSearchParams(params).toString();
+  if (A && A.httpPost) return new Promise((res, rej) => {
+    const id = ++httpN; httpWait[id] = { res, rej }; A.httpPost(id, url, body);
+    setTimeout(() => { if (httpWait[id]) { delete httpWait[id]; rej(new Error('network')); } }, 20000);
+  }).then(t => JSON.parse(t));
+  return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body }).then(r => r.json());
+}
+let ytTokP = null;
+function ytToken() {
+  const a = S.ytAuth;
+  if (a.at && a.exp > Date.now() + 60000) return Promise.resolve(a.at);
+  return ytTokP || (ytTokP = (async () => {
+    const j = await gPost('https://oauth2.googleapis.com/token', { client_id: S.settings.ytCid, client_secret: S.settings.ytSec, refresh_token: a.rt, grant_type: 'refresh_token' });
+    if (j.error === 'invalid_grant') { S.ytAuth = null; saveNow(); if (view.name === 'settings') render(); throw new Error('noauth'); }
+    if (!j.access_token) throw new Error(j.error_description || j.error || 'sign-in failed');
+    a.at = j.access_token; a.exp = Date.now() + (j.expires_in || 3600) * 1000; saveNow();
+    return a.at;
+  })().finally(() => { ytTokP = null; }));
+}
+let ytConnN = 0;
+async function ytConnect() {
+  const n = ++ytConnN, cid = S.settings.ytCid, sec = S.settings.ytSec;
+  let d;
+  try { d = await gPost('https://oauth2.googleapis.com/device/code', { client_id: cid, scope: 'https://www.googleapis.com/auth/youtube' }); }
+  catch (e) { toast("Couldn't reach Google. Check your connection."); return; }
+  if (!d.device_code) {
+    toast(d.error === 'invalid_client' ? "Google doesn't accept that client ID. Its type must be “TVs and Limited Input devices”." : 'Google said: ' + (d.error_description || d.error || 'unknown error')); return;
+  }
+  const url = d.verification_url || d.verification_uri || 'https://www.google.com/device';
+  sheetFns = [() => { if (A) { A.copy(d.user_code); A.openUrl(url); } else { navigator.clipboard?.writeText(d.user_code).catch(() => {}); open(url); } toast('Code copied'); }];
+  sheet(`<h4>Connect YouTube</h4><p class="sub">Open Google's page, enter this code, and choose the account that owns your playlists. Then come back here.</p>
+    <div class="ycode">${esc(d.user_code)}</div>
+    <div class="row2"><button class="btn ghost" data-act="ytcancel">Cancel</button><button class="btn" data-act="mi" data-i="0">Copy code and open</button></div>`, 'center');
+  const mine = sheetGen, until = Date.now() + (d.expires_in || 1800) * 1000;
+  const done = msg => { if (sheetGen === mine) closeSheet(); toast(msg); if (view.name === 'settings') render(); };
+  let wait = (d.interval || 5) * 1000;
+  while (Date.now() < until) {
+    await new Promise(r => setTimeout(r, wait));
+    if (n !== ytConnN) return;
+    let j;
+    try { j = await gPost('https://oauth2.googleapis.com/token', { client_id: cid, client_secret: sec, device_code: d.device_code, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' }); }
+    catch (e) { continue; }
+    if (n !== ytConnN) return;
+    if (j.access_token) {
+      S.ytAuth = { rt: j.refresh_token, at: j.access_token, exp: Date.now() + (j.expires_in || 3600) * 1000 };
+      saveNow(); done('YouTube connected'); return;
+    }
+    if (j.error === 'slow_down') { wait += 5000; continue; }
+    if (j.error === 'authorization_pending') continue;
+    done(j.error === 'access_denied' ? "Google didn't give access" : j.error === 'invalid_client' ? "The client secret doesn't match the client ID" : 'Sign-in failed: ' + (j.error_description || j.error)); return;
+  }
+  done('That code expired. Tap Connect to get a new one.');
+}
+
+/* ---------- comparing a playlist here with the one on YouTube ---------- */
+// Reads the whole playlist: 1 unit of the 10,000 a day for every 50 songs.
+async function readYtPlaylist(listId, onPage) {
+  const info = await ytApi('playlists', { part: 'snippet', id: listId, maxResults: 1 });
+  const pl = info.items && info.items[0];
+  if (!pl) throw new Error('notfound');
+  const items = [];
+  let page = '';
+  do {
+    const j = await ytApi('playlistItems', Object.assign({ part: 'snippet', playlistId: listId, maxResults: 50 }, page ? { pageToken: page } : {}));
+    for (const it of j.items || []) {
+      const sn = it.snippet || {}, vid = sn.resourceId && sn.resourceId.videoId;
+      if (vid) items.push({ item: it.id, vid, sn, hidden: /^(Private|Deleted) video$/i.test(sn.title || '') });
+    }
+    page = j.nextPageToken || '';
+    if (page && onPage) onPage(items.length);
+  } while (page && items.length < 6000);
+  return { name: decode(pl.snippet.title || 'YouTube playlist'), channel: pl.snippet.channelId, items };
+}
+// A song counts as "on YouTube" by its original upload or by the replacement you picked for it.
+const origVid = t => t.id.startsWith('yt:') ? t.id.slice(3) : t.vid;
+const onYouTube = (t, vids) => vids.has(origVid(t)) || vids.has(t.vid);
+const songList = names => `<ul class="slist">${names.map(n => `<li>${n}</li>`).join('')}</ul>`;
+const songName = t => `<b>${esc(t.title)}</b>${t.artist ? ` <small>${esc(t.artist)}</small>` : ''}`;
+const nSongs = n => n + (n === 1 ? ' song' : ' songs');
+function choiceSheet(html, choices) {
+  sheetFns = choices.map(c => () => { closeSheet(); c.fn && c.fn(); });
+  sheet(html + choices.map((c, i) => `<button class="mi${c.danger ? ' danger' : ''}" data-act="mi" data-i="${i}">${ic(c.icon, 22)}<span>${esc(c.label)}</span></button>`).join(''), 'center');
+}
+function ytError(m, what) {
+  toast(m === 'notfound' || m === 'playlistNotFound' ? "Can't open that playlist. On YouTube, set it to Public or Unlisted, then try again."
+    : m === 'noauth' ? 'Your YouTube sign-in ended. Connect it again in Settings.'
+    : /quota/i.test(m) ? "YouTube's daily limit is used up. Try again after 10:00." : `Couldn't ${what} that playlist (${m})`);
 }
 let importing = false;
 async function importPlaylist(listId) {
   if (importing) return;
-  if (!S.settings.apiKey) { toast('Add your YouTube key in Settings first'); tab('settings'); return; }
+  if (!S.settings.apiKey && !ytOn()) { toast('Add your YouTube key in Settings first'); tab('settings'); return; }
   if (/^(RD|LL|WL|LM|UL)/.test(listId)) {
     toast("YouTube mixes and Liked videos can't be copied. Save them into a normal playlist on YouTube first."); return;
   }
   importing = true;
-  toast('Copying playlist from YouTube…');
+  toast('Reading playlist from YouTube…');
   try {
-    const info = await ytApi('playlists', { part: 'snippet', id: listId, maxResults: 1 });
-    const pl = info.items && info.items[0];
-    if (!pl) throw new Error('notfound');
-    const ids = [];
-    let page = '';
-    do {
-      const j = await ytApi('playlistItems', Object.assign({ part: 'snippet', playlistId: listId, maxResults: 50 }, page ? { pageToken: page } : {}));
-      for (const it of j.items || []) {
-        const sn = it.snippet || {}, vid = sn.resourceId && sn.resourceId.videoId;
-        if (!vid || /^(Private|Deleted) video$/i.test(sn.title || '')) continue;
-        const c = cleanTitle(sn.title, sn.videoOwnerChannelTitle);
-        const th = sn.thumbnails || {};
-        const t = mkYt(vid, c.title, c.artist, (th.high || th.medium || th.default || {}).url);
-        if (!t.raw) t.raw = decode(sn.title);
-        keep(t.id); ids.push(t.id);
-      }
-      page = j.nextPageToken || '';
-      if (page) toast(`Copying playlist… ${ids.length} songs so far`);
-    } while (page && ids.length < 3000);
-    if (!ids.length) { toast('That playlist has no playable songs'); return; }
-    const name = decode(pl.snippet.title || 'YouTube playlist');
+    const r = await readYtPlaylist(listId, n => toast(`Reading playlist… ${n} songs so far`));
     const ex = S.playlists.find(p => p.yt === listId);
-    let p;
-    if (ex) { ex.ids = uniq(ids); ex.name = name; p = ex; }
-    else { p = { id: uid(), name, ids: uniq(ids), yt: listId }; S.playlists.push(p); }
-    saveNow();
-    toast(`${ex ? 'Updated' : 'Copied'} "${name}" — ${p.ids.length} songs`);
-    stack.length = 0; view = { name: 'library' }; go({ name: 'list', key: 'pl:' + p.id });
-  } catch (e) {
-    const m = e.message;
-    toast(m === 'notfound' || m === 'playlistNotFound' ? "Can't open that playlist. On YouTube, set it to Public or Unlisted, then try again."
-      : /quota/i.test(m) ? "YouTube's daily limit is used up. Try again after 10:00." : "Couldn't copy that playlist (" + m + ')');
+    const here = ex ? ex.ids.map(T).filter(Boolean) : [];
+    const ids = [];
+    for (const { vid, sn, hidden } of r.items) {
+      if (hidden) continue;
+      // a song here that was replaced by this very video stays that song
+      const mine = here.find(t => t.id === 'yt:' + vid) || here.find(t => t.kind === 'yt' && t.vid === vid);
+      if (mine) { ids.push(mine.id); continue; }
+      const c = cleanTitle(sn.title, sn.videoOwnerChannelTitle);
+      const th = sn.thumbnails || {};
+      const t = mkYt(vid, c.title, c.artist, (th.high || th.medium || th.default || {}).url);
+      if (!t.raw) t.raw = decode(sn.title);
+      ids.push(t.id);
+    }
+    if (!ids.length) { toast('That playlist has no playable songs'); return; }
+    const got = new Set(ids), hiddenVids = new Set(r.items.filter(x => x.hidden).map(x => x.vid));
+    const missing = here.filter(t => t.kind !== 'file' && !got.has(t.id));
+    const apply = keepMissing => {
+      const drop = new Set(keepMissing ? [] : missing.map(t => t.id));
+      let p = S.playlists.find(x => x.yt === listId); // looked up again: a sync may have replaced it meanwhile
+      const before = new Set(p ? p.ids : []);
+      ids.forEach(keep);
+      const all = uniq([...ids, ...(p ? p.ids.filter(id => !drop.has(id)) : [])]);
+      const isNew = !p;
+      if (p) { p.ids = all; p.name = r.name; }
+      else { p = { id: uid(), name: r.name, ids: all, yt: listId }; S.playlists.push(p); }
+      saveNow();
+      const added = all.filter(id => !before.has(id)).length, gone = [...before].filter(id => !all.includes(id)).length;
+      toast(isNew ? `Copied "${r.name}" — ${nSongs(all.length)}` : added || gone ? `Updated "${r.name}": ${added} added, ${gone} removed` : `"${r.name}" is already up to date`);
+      stack.length = 0; view = { name: 'library' }; go({ name: 'list', key: 'pl:' + p.id });
+    };
+    if (!missing.length) { apply(true); return; }
+    choiceSheet(`<h4>${nSongs(missing.length)} here ${missing.length === 1 ? "isn't" : "aren't"} on YouTube</h4>
+      <p class="sub">Either you added them only in Spovi, or they were removed from the YouTube playlist.</p>
+      ${songList(missing.map(t => songName(t) + (hiddenVids.has(origVid(t)) ? ' <small>· now private or deleted on YouTube</small>' : '')))}`, [
+      { label: 'Update and keep them', icon: 'add', fn: () => apply(true) },
+      { label: `Update and remove ${missing.length === 1 ? 'it' : 'them'} from Spovi`, icon: 'trash', danger: true, fn: () => apply(false) },
+      { label: 'Cancel', icon: 'close' }
+    ]);
+  } catch (e) { ytError(e.message, 'read'); } finally { importing = false; }
+}
+
+/* ---------- Sync to YouTube ---------- */
+// Adds songs that are only in Spovi, and (only if you agree) removes the ones you removed in Spovi.
+// Each change costs 50 of YouTube's 10,000 a day, so about 200 changes a day.
+async function syncToYoutube(plId) {
+  const pl = () => S.playlists.find(p => p.id === plId);
+  if (importing || !pl()) return;
+  if (!ytOn()) { toast('Connect your YouTube account first'); tab('settings'); setTimeout(() => $('#ytbox')?.scrollIntoView({ block: 'start' }), 60); return; }
+  importing = true;
+  toast('Comparing with YouTube…');
+  try {
+    const listId = pl().yt;
+    const [r, me] = [await readYtPlaylist(listId), await ytApi('channels', { part: 'id', mine: 'true' }, { auth: true })];
+    if (!(me.items || []).some(c => c.id === r.channel)) {
+      choiceSheet(`<h4>This playlist isn't yours to change</h4><p class="sub">"${esc(r.name)}" belongs to a different YouTube channel than the one you connected. If it's your other channel, disconnect in Settings and connect that one.</p>`, [{ label: 'OK', icon: 'close' }]);
+      return;
+    }
+    const p = pl(); if (!p) return;
+    const songs = p.ids.map(T).filter(Boolean), vids = new Set(r.items.map(x => x.vid));
+    const add = songs.filter(t => t.kind === 'yt' && origVid(t) && !onYouTube(t, vids));
+    const fileN = songs.filter(t => t.kind === 'file').length;
+    const have = new Set(songs.flatMap(t => t.kind === 'yt' ? [origVid(t), t.vid] : []));
+    const only = r.items.filter(x => !x.hidden && !have.has(x.vid));
+    const removedHere = x => { const id = 'yt:' + x.vid, l = p.log && p.log[id]; return !!(l && !l[0]); };
+    const del = only.filter(removedHere), fresh = only.filter(x => !removedHere(x));
+    const freshN = new Set(fresh.map(x => x.vid)).size, delN = new Set(del.map(x => x.vid)).size;
+    const note = [
+      freshN ? `${nSongs(freshN)} on YouTube ${freshN === 1 ? "isn't" : "aren't"} in Spovi yet and will stay there. Use Update from YouTube to get ${freshN === 1 ? 'it' : 'them'}.` : '',
+      fileN ? `${nSongs(fileN)} from your own files can't go to YouTube.` : ''
+    ].filter(Boolean).join(' ');
+    if (!add.length && !del.length) { if (note) choiceSheet(`<h4>Nothing to send</h4><p class="sub">${note}</p>`, [{ label: 'OK', icon: 'close' }]); else toast('YouTube already has everything'); return; }
+    const total = add.length + del.length;
+    const name = x => { const c = cleanTitle(x.sn.title, x.sn.videoOwnerChannelTitle); return songName({ title: c.title, artist: c.artist }); };
+    choiceSheet(`<h4>Sync "${esc(p.name)}" to YouTube</h4>
+      ${add.length ? `<p class="sub">Will be added to YouTube (${add.length})</p>${songList(add.map(songName))}` : ''}
+      ${delN ? `<p class="sub warn">Will be removed from YouTube (${delN}), because you removed ${delN === 1 ? 'it' : 'them'} in Spovi</p>${songList(del.filter((x, i) => del.findIndex(y => y.vid === x.vid) === i).map(name))}` : ''}
+      ${note ? `<p class="sub">${note}</p>` : ''}
+      ${total > 190 ? '<p class="sub">YouTube allows about 200 changes a day. Spovi does what it can today; sync again tomorrow for the rest.</p>' : ''}`, [
+      ...(add.length ? [{ label: `Add ${nSongs(add.length)}${delN ? ", don't remove any" : ''}`, icon: 'add', fn: () => pushToYoutube(listId, add, []) }] : []),
+      ...(delN ? [{ label: add.length ? `Add ${add.length} and remove ${delN}` : `Remove ${nSongs(delN)} from YouTube`, icon: 'trash', danger: true, fn: () => pushToYoutube(listId, add, del) }] : []),
+      { label: 'Cancel', icon: 'close' }
+    ]);
+  } catch (e) { ytError(e.message, 'compare'); } finally { importing = false; }
+}
+async function pushToYoutube(listId, add, del) {
+  if (importing) return;
+  importing = true;
+  let added = 0, removed = 0, stop = '';
+  const failed = [], total = add.length + del.length;
+  const jobs = [
+    ...add.map(t => ({ name: t.title, run: () => ytApi('playlistItems', { part: 'snippet' }, { auth: true, method: 'POST', body: { snippet: { playlistId: listId, resourceId: { kind: 'youtube#video', videoId: origVid(t) } } } }), ok: () => added++ })),
+    ...del.map(x => ({ name: decode(x.sn.title), gone: true, run: () => ytApi('playlistItems', { id: x.item }, { auth: true, method: 'DELETE' }), ok: () => removed++ }))
+  ];
+  try {
+    for (let i = 0; i < jobs.length && !stop; i++) {
+      toast(`Syncing to YouTube… ${i + 1} of ${total}`);
+      for (let tries = 0; ; tries++) {
+        try { await jobs[i].run(); jobs[i].ok(); break; }
+        catch (e) {
+          if (jobs[i].gone && e.status === 404) { jobs[i].ok(); break; }              // already gone
+          if (/quota/i.test(e.message)) { stop = "YouTube's daily limit is used up. Sync again after 10:00 for the rest."; break; }
+          if (e.message === 'noauth' || e.status === 401) { stop = 'Your YouTube sign-in ended. Connect it again in Settings, then sync again.'; break; }
+          if (/MaximumNumber/i.test(e.message)) { stop = 'The YouTube playlist is full.'; break; }
+          if (!e.status && tries >= 2) { stop = 'The connection dropped. Sync again for the rest.'; break; }
+          if ((!e.status || e.status === 409 || e.status === 429 || e.status >= 500) && tries < 2) { await new Promise(r => setTimeout(r, 1500 * (tries + 1))); continue; }
+          failed.push(jobs[i].name); break;
+        }
+      }
+    }
   } finally { importing = false; }
+  const sum = [added ? `${added} added` : '', removed ? `${removed} removed` : ''].filter(Boolean).join(', ') || 'Nothing changed';
+  if (!stop && !failed.length) { toast('YouTube is up to date: ' + sum); return; }
+  choiceSheet(`<h4>${sum} on YouTube</h4>${stop ? `<p class="sub">${esc(stop)}</p>` : ''}${failed.length ? `<p class="sub">YouTube refused these, usually because the video was deleted or made private:</p>${songList(failed.map(esc))}` : ''}`, [{ label: 'OK', icon: 'close' }]);
 }
 function importAsk() {
   ask('Paste a YouTube playlist link', '', link => {
@@ -1370,7 +1570,8 @@ document.addEventListener('click', e => {
     case 'plmore': {
       const p = S.playlists.find(x => x.id === d.key.slice(3)); if (!p) break;
       menu(p.name, [
-        ...(p.yt ? [{ label: 'Update from YouTube', icon: 'link', fn: () => { closeSheet(); importPlaylist(p.yt); } }] : []),
+        ...(p.yt ? [{ label: 'Update from YouTube', icon: 'link', fn: () => { closeSheet(); importPlaylist(p.yt); } },
+          { label: 'Sync to YouTube', icon: 'upload', fn: () => { closeSheet(); syncToYoutube(p.id); } }] : []),
         { label: 'Rename', icon: 'edit', fn: () => ask('Rename playlist', p.name, n => { p.name = n.trim() || p.name; save(); closeSheet(); render(); }) },
         { label: 'Delete playlist', icon: 'trash', danger: true, fn: () => confirmSheet('Delete "' + p.name + '"?', 'The songs stay in your library.', 'Delete', () => { S.playlists = S.playlists.filter(x => x !== p); save(); app.back(); }) }
       ]);
@@ -1391,6 +1592,8 @@ document.addEventListener('click', e => {
     case 'replsearch': { const t = replFor, w = replWhy; ask('Search YouTube for', replQuery, q => { if (q.trim()) chooseReplacement(t, w, q.trim()); }, 'Search'); break; }
     case 'replskip': { const t = replFor; closeSheet(); replFor = null; if (replWhy && cur === t) next(false, true); break; }
     case 'syncnow': syncNow(true); break;
+    case 'ytcancel': ytConnN++; closeSheet(); break;
+    case 'ytoff': ytConnN++; S.ytAuth = null; saveNow(); render(); toast('YouTube disconnected on this device'); break;
     case 'syncoff': S.syncCfg = null; saveNow(); render(); toast('Sync turned off on this device'); break;
     case 'installupd': if (A && A.installUpdate) { upd.err = ''; upd.pct = 0; if (view.name !== 'settings') tab('settings'); else refreshUpdUI(); A.installUpdate(); } break;
     case 'ext': A ? A.openUrl(el.href) : open(el.href); break;
@@ -1402,7 +1605,7 @@ document.addEventListener('click', e => {
     case 'testkey': ytSearch('music', 1).then(() => toast('Your key works')).catch(er => toast(er.message === 'nokey' ? 'Add a key first' : 'Key problem: ' + er.message)); break;
     case 'resetlearn': confirmSheet('Reset smart shuffle?', 'Clears skips, play counts and "not for me" picks.', 'Reset', () => { S.stats = {}; S.disliked = []; S.sug = {}; S.badArtists = []; save(); render(); toast('Smart shuffle starts fresh'); }); break;
     case 'backup': {
-      const txt = JSON.stringify(Object.assign({}, S, { session: null, syncCfg: null, settings: Object.assign({}, S.settings, { apiKey: '' }) }));
+      const txt = JSON.stringify(Object.assign({}, S, { session: null, syncCfg: null, ytAuth: null, settings: Object.assign({}, S.settings, { apiKey: '', ytCid: undefined, ytSec: undefined }) }));
       if (A) { A.copy(txt); toast('Backup copied — paste it somewhere safe'); }
       else navigator.clipboard?.writeText(txt).then(() => toast('Backup copied'), () => toast("Couldn't copy"));
       break;
@@ -1411,7 +1614,7 @@ document.addEventListener('click', e => {
       try {
         const d2 = JSON.parse(txt); if (!d2 || !d2.tracks) throw 0;
         const key = S.settings.apiKey;
-        const sc = S.syncCfg; Object.assign(S, defaults(), d2, { session: null, syncCfg: sc }); S.settings = Object.assign(defaults().settings, d2.settings || {}); if (!S.settings.apiKey) S.settings.apiKey = key;
+        const sc = S.syncCfg, ya = S.ytAuth, { ytCid, ytSec } = S.settings; Object.assign(S, defaults(), d2, { session: null, syncCfg: sc, ytAuth: ya }); S.settings = Object.assign(defaults().settings, d2.settings || {}, ytCid ? { ytCid, ytSec } : {}); if (!S.settings.apiKey) S.settings.apiKey = key;
         saveNow(); closeSheet(); render(); toast('Library restored');
       } catch (er) { toast("That doesn't look like a Spovi backup"); }
     }, 'Restore', true); break;
@@ -1433,6 +1636,11 @@ document.addEventListener('submit', e => {
     if (url && !/^https?:\/\//.test(url)) url = 'https://' + url;
     if (!url || !code) { toast('Fill in both the address and the code'); return; }
     S.syncCfg = { url, code }; saveNow(); render(); syncNow(true);
+  }
+  else if (f.id === 'ytf') {
+    const id = $('#ytCid').value.trim(), sec = $('#ytSec').value.trim();
+    if (!id || !sec) { toast('Fill in both the client ID and the secret'); return; }
+    S.settings.ytCid = id; S.settings.ytSec = sec; saveNow(); ytConnect();
   }
   else if (f.id === 'keyf') { S.settings.apiKey = $('#apikey').value.trim(); saveNow(); toast(S.settings.apiKey ? 'Key saved' : 'Key removed'); render(); }
   else if (f.id === 'askf') { const fn = sheetFns[0]; const v = $('#askIn').value; if (fn) fn(v); }

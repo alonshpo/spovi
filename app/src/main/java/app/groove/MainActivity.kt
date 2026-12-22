@@ -255,6 +255,33 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        /** Only for signing in to YouTube: Google's two sign-in addresses, nothing else. */
+        @JavascriptInterface
+        fun httpPost(id: Int, url: String, form: String) {
+            if (url != "https://oauth2.googleapis.com/device/code" && url != "https://oauth2.googleapis.com/token") {
+                deliver(id, false, "")
+                return
+            }
+            thread {
+                var body = ""
+                try {
+                    val c = URL(url).openConnection() as HttpURLConnection
+                    c.requestMethod = "POST"
+                    c.doOutput = true
+                    c.connectTimeout = 8000
+                    c.readTimeout = 10000
+                    c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                    c.outputStream.use { it.write(form.toByteArray()) }
+                    // "not approved yet" arrives as an error status with a readable answer
+                    val stream = if (c.responseCode in 200..299) c.inputStream else c.errorStream
+                    body = stream?.bufferedReader()?.use { it.readText() } ?: ""
+                    c.disconnect()
+                } catch (_: Exception) {
+                }
+                deliver(id, body.isNotEmpty(), body)
+            }
+        }
+
         @JavascriptInterface
         fun appVersion(): Int = BuildConfig.VERSION_CODE
 

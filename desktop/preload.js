@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('Android', {
   openUrl: url => send('openUrl', String(url)),
   takeShare: () => '',
   httpGet: (id, url) => send('httpGet', Number(id), String(url)),
+  httpPost: (id, url, form) => send('httpPost', Number(id), String(url), String(form)),
   appVersion: () => ipcRenderer.sendSync('appVersion'),
   checkUpdate: () => send('checkUpdate'),
   installUpdate: () => send('installUpdate'),
