@@ -10,10 +10,12 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
@@ -25,6 +27,7 @@ import androidx.media.app.NotificationCompat.MediaStyle
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 /**
  * Keeps Spovi playing in the background and shows the media notification
@@ -35,13 +38,17 @@ class PlaybackService : Service() {
     companion object {
         private const val CHANNEL = "playback"
         private const val NOTIFICATION_ID = 1
+        private const val TICK_MS = 10_000L
+        private const val SILENT_MS = 25_000L          // no word from the player for this long = it's stuck
+        private const val LOCK_MS = 10 * 60_000L       // renewed every tick, so it can't stay on by mistake
+        private const val LOCK_AFTER_PAUSE_MS = 60_000L // covers the gap while the next song is found
 
         @Volatile private var instance: PlaybackService? = null
 
-        fun update(ctx: Context, title: String, artist: String, playing: Boolean, posMs: Long, durMs: Long, art: String) {
+        fun update(ctx: Context, title: String, artist: String, playing: Boolean, posMs: Long, durMs: Long, art: String, loading: Boolean) {
             val running = instance
             if (running != null) {
-                running.show(title, artist, playing, posMs, durMs, art)
+                running.show(title, artist, playing, posMs, durMs, art, loading)
             } else if (playing) {
                 val i = Intent(ctx, PlaybackService::class.java)
                     .putExtra("title", title)
@@ -50,6 +57,7 @@ class PlaybackService : Service() {
                     .putExtra("pos", posMs)
                     .putExtra("dur", durMs)
                     .putExtra("art", art)
+                    .putExtra("loading", loading)
                 try {
                     ContextCompat.startForegroundService(ctx, i)
                 } catch (_: Exception) {
@@ -68,12 +76,53 @@ class PlaybackService : Service() {
     private var artUrl = ""
     private var artBitmap: Bitmap? = null
     private var artLoading = ""
+    private var loading = false
+    private var publishedAt = 0L
+    private var lastReport = 0L
+    private lateinit var wake: PowerManager.WakeLock
+    @Suppress("DEPRECATION")
+    private val wifi by lazy {
+        (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)
+            .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "spovi:stream").apply { setReferenceCounted(false) }
+    }
+
+    /**
+     * Every 10 seconds while music should be playing: asks the player where it is. The player also uses
+     * this to notice that it's stuck. If it doesn't answer at all, the timer on the lock screen stops.
+     */
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!playing) return
+            Remote.send("tick")
+            if (!loading && SystemClock.elapsedRealtime() - lastReport > SILENT_MS) {
+                posMs = shownPos(lastReport)
+                loading = true
+                publish()
+            }
+            main.postDelayed(this, TICK_MS)
+        }
+    }
+
+    /** The position the lock screen shows at the given moment. */
+    private fun shownPos(at: Long) =
+        if (playing && !loading) posMs + (at - publishedAt).coerceAtLeast(0) else posMs
+
+    /** Keeps the phone awake enough to load and play music while the screen is off. */
+    private fun keepAwake(on: Boolean) {
+        try {
+            wake.acquire(if (on) LOCK_MS else LOCK_AFTER_PAUSE_MS)
+            if (on) wifi.acquire() else if (wifi.isHeld) wifi.release()
+        } catch (_: Exception) {
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         instance = this
+        wake = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spovi:playback").apply { setReferenceCounted(false) }
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW).apply {
@@ -106,16 +155,30 @@ class PlaybackService : Service() {
                 intent.getBooleanExtra("playing", false),
                 intent.getLongExtra("pos", 0),
                 intent.getLongExtra("dur", 0),
-                intent.getStringExtra("art") ?: ""
+                intent.getStringExtra("art") ?: "",
+                intent.getBooleanExtra("loading", false)
             )
         } else {
+            posMs = shownPos(SystemClock.elapsedRealtime())
             publish()
         }
         intent?.getStringExtra("cmd")?.let { Remote.send(it) }
         return START_NOT_STICKY
     }
 
-    fun show(t: String, a: String, p: Boolean, pos: Long, dur: Long, art: String) {
+    fun show(t: String, a: String, p: Boolean, pos: Long, dur: Long, art: String, load: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        lastReport = now
+        if (p || playing) keepAwake(p)
+        if (p && !playing) {
+            main.removeCallbacks(tick)
+            main.postDelayed(tick, TICK_MS)
+        }
+        // a routine "still here" report: nothing to redraw if the timer is already right
+        if (publishedAt > 0 && t == title && a == artist && p == playing && load == loading &&
+            dur == durMs && art == artUrl && abs(shownPos(now) - pos) < 1500
+        ) return
+        loading = load
         title = t
         artist = a
         playing = p
@@ -147,6 +210,7 @@ class PlaybackService : Service() {
             main.post {
                 if (artLoading == url && artUrl == url && bmp != null) {
                     artBitmap = bmp
+                    posMs = shownPos(SystemClock.elapsedRealtime())
                     publish()
                 }
             }
@@ -166,6 +230,7 @@ class PlaybackService : Service() {
     }
 
     private fun publish() {
+        publishedAt = SystemClock.elapsedRealtime()
         val meta = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
@@ -183,8 +248,8 @@ class PlaybackService : Service() {
                 .setState(
                     if (playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
                     posMs,
-                    if (playing) 1f else 0f,
-                    SystemClock.elapsedRealtime()
+                    if (playing && !loading) 1f else 0f,
+                    publishedAt
                 )
                 .build()
         )
@@ -239,6 +304,12 @@ class PlaybackService : Service() {
 
     override fun onDestroy() {
         instance = null
+        main.removeCallbacksAndMessages(null)
+        try {
+            if (wake.isHeld) wake.release()
+            if (wifi.isHeld) wifi.release()
+        } catch (_: Exception) {
+        }
         session.isActive = false
         session.release()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)

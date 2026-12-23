@@ -157,6 +157,7 @@ function ytLoad(vid, start = 0, auto = true) {
 }
 function engineLoad(t, start = 0, auto = true) {
   setPlaying(false, true);
+  wantPlay = auto; watchReset(start);
   if (t.kind === 'yt') {
     if (audio.src) { audio.pause(); audio.removeAttribute('src'); audio.load(); }
     ytLoad(t.vid, start, auto);
@@ -168,8 +169,12 @@ function engineLoad(t, start = 0, auto = true) {
   }
 }
 const isYt = () => cur && cur.kind === 'yt';
-function engPlay() { if (!cur) return; if (isYt()) { ytReady ? yt.playVideo() : (pend && (pend.auto = true)); } else audio.play().catch(() => {}); }
-function engPause() { if (!cur) return; if (isYt()) { ytReady && yt.pauseVideo(); if (pend) pend.auto = false; } else audio.pause(); }
+function engPlay() { if (!cur) return; wantPlay = true; watchReset(); if (isYt()) { ytReady ? yt.playVideo() : (pend && (pend.auto = true)); } else audio.play().catch(() => {}); }
+function engPause() { if (!cur) return; if (isYt()) { ytReady && yt.pauseVideo(); if (pend) pend.auto = false; } else audio.pause();
+  const waiting = wantPlay && (!playing || stalled);
+  wantPlay = false; stalled = false;
+  if (waiting) setPlaying(false); // it was still loading, so the player may not report the pause itself
+}
 function engTime() { if (!cur) return 0; if (isYt()) return ytReady && yt.getCurrentTime ? (yt.getCurrentTime() || 0) : 0; return audio.currentTime || 0; }
 function engDur() { if (!cur) return 0; if (isYt()) return ytReady && yt.getDuration ? (yt.getDuration() || 0) : 0; return isFinite(audio.duration) ? audio.duration : 0; }
 function engSeek(s) { if (!cur) return; if (isYt()) { ytReady && yt.seekTo(s, true); } else audio.currentTime = s; }
@@ -178,14 +183,39 @@ function onYtState(e) {
   if (!isYt()) return;
   const s = e.data;
   if (s === 1) {
-    errRun = 0; setPlaying(true);
+    errRun = 0; wantPlay = true; stalled = false; setPlaying(true);
     if (cur.pending && yt.getVideoData) {
       const d = yt.getVideoData();
       if (d && d.title) { const c = cleanTitle(d.title, d.author); cur.title = c.title; cur.artist = c.artist; delete cur.pending; save(); updateNow(); rerenderSoft(); }
     }
-  } else if (s === 2) setPlaying(false);
-  else if (s === 0) { setPlaying(false); next(false); }
+  } else if (s === 2) { wantPlay = false; stalled = false; setPlaying(false); }
+  else if (s === 0) { wantPlay = false; stalled = false; setPlaying(false); next(false); }
 }
+
+/* ---------- watching for music that got stuck ---------- */
+// With the screen off, YouTube can stall while loading. Spovi then stops the lock-screen timer (so it
+// never runs ahead of the music) and tries to get the song going again.
+let wantPlay = false, stalled = false, watchT = 0, watchAt = 0, stuckMs = 0, nudge = 0;
+function watchReset(t) { stalled = false; stuckMs = 0; nudge = 0; watchAt = performance.now(); watchT = t ?? engTime(); }
+function watchPlayback() {
+  const now = performance.now(), gap = Math.min(10000, now - watchAt);
+  watchAt = now;
+  if (!wantPlay || !cur || (isYt() && !cur.vid)) { stalled = false; stuckMs = 0; nudge = 0; return; }
+  const t = engTime();
+  if (playing && Math.abs(t - watchT) > 0.15) {
+    watchT = t; stuckMs = 0; nudge = 0;
+    if (stalled) { stalled = false; sendNowPlaying(); }
+    return;
+  }
+  stuckMs += gap;
+  if (!stalled && playing && stuckMs > 3000) { stalled = true; sendNowPlaying(); }
+  if (navigator.onLine === false) return; // no internet: the 'online' event below picks it up
+  const at = Math.max(watchT, 0);
+  if (nudge === 0 && stuckMs > 10000) { nudge = 1; isYt() ? ytReady && yt.playVideo() : audio.play().catch(() => {}); }
+  else if (nudge === 1 && stuckMs > 20000) { nudge = 2; if (isYt()) { if (ytReady) { yt.seekTo(at, true); yt.playVideo(); } } else audio.play().catch(() => {}); }
+  else if (nudge >= 2 && isYt() && stuckMs > 35000 * (nudge - 1)) { nudge++; ytLoad(cur.vid, at, true); } // load the song again from the same spot
+}
+addEventListener('online', () => { if (wantPlay && stuckMs > 3000 && isYt() && cur.vid) { stuckMs = 3001; nudge = 1; ytLoad(cur.vid, Math.max(watchT, 0), true); } });
 // Some uploads (often a label's official video) are blocked from playing outside YouTube.
 // Then Spovi looks for another upload of the same song and remembers it.
 const altTries = {};
@@ -237,7 +267,7 @@ async function onYtError(e) {
   if (!isYt()) return;
   const t = cur, code = e.data;
   if ([100, 101, 150].includes(code) && S.settings.manualReplace) {
-    setPlaying(false, true);
+    wantPlay = false; setPlaying(false, true);
     t.badVids = [...new Set([...(t.badVids || []), t.vid])].slice(-10);
     if (document.hidden) { next(false, true); return; } // nobody is looking: just move on
     chooseReplacement(t, true);
@@ -245,7 +275,7 @@ async function onYtError(e) {
   }
   if ([100, 101, 150].includes(code) && (altTries[t.id] || 0) < 2 && S.settings.apiKey && searchesLeft() > 0) {
     altTries[t.id] = (altTries[t.id] || 0) + 1;
-    setPlaying(false, true);
+    wantPlay = false; setPlaying(false, true);
     toast('This upload is blocked outside YouTube — finding another version…');
     let ok = false;
     try { ok = await findAlt(t); } catch (er) {}
@@ -253,14 +283,15 @@ async function onYtError(e) {
     if (ok) { engineLoad(t); return; }
   }
   errRun++;
+  wantPlay = false;
   toast(![100, 101, 150].includes(code) ? "Couldn't play that one — skipping"
     : !S.settings.apiKey ? 'Blocked outside YouTube — add your YouTube key in Settings so Spovi can find another version'
     : !searchesLeft() ? "Blocked outside YouTube, and today's searches are used up — skipping"
     : "Couldn't find another version that plays here — skipping");
   if (errRun < 5) setTimeout(() => { if (cur === t) next(false, true); }, 1200); else { setPlaying(false); errRun = 0; }
 }
-audio.addEventListener('playing', () => { if (cur && !isYt()) setPlaying(true); });
-audio.addEventListener('pause', () => { if (cur && !isYt() && audio.src) setPlaying(false); });
+audio.addEventListener('playing', () => { if (cur && !isYt()) { wantPlay = true; setPlaying(true); } });
+audio.addEventListener('pause', () => { if (cur && !isYt() && audio.src) { wantPlay = false; stalled = false; setPlaying(false); } });
 audio.addEventListener('ended', () => { if (cur && !isYt()) { setPlaying(false); next(false); } });
 audio.addEventListener('error', () => { if (cur && !isYt() && audio.src) { toast("Couldn't open that file — skipping"); setTimeout(() => next(false, true), 900); } });
 
@@ -270,7 +301,8 @@ function npArt(t) { return t.dz && t.thumb ? t.thumb : t.vid ? `https://i.ytimg.
 function sendNowPlaying(forcePlaying) {
   if (!cur || !A) return;
   npDur = engDur();
-  A.nowPlaying(cur.title || '', cur.artist || '', forcePlaying || playing, Math.round(engTime() * 1000), Math.round(npDur * 1000), npArt(cur));
+  A.nowPlaying(cur.title || '', cur.artist || '', forcePlaying || playing, Math.round(engTime() * 1000), Math.round(npDur * 1000), npArt(cur),
+    stalled || (!!forcePlaying && !playing)); // true = loading: the lock-screen timer stands still
 }
 /* ---------- volume (slider on wide screens / PC) ---------- */
 let muted = false;
@@ -343,7 +375,7 @@ function playAt(i, start = 0, auto = true, explicit = false) {
     const tok = ++resolveTok;
     Q.idx = i; cur = t; finished = true; listened = 0;
     if (ytReady) try { yt.stopVideo(); } catch (e) {}
-    audio.pause(); setPlaying(false, true); updateNow();
+    audio.pause(); wantPlay = false; setPlaying(false, true); updateNow();
     resolveLazy(t, explicit || !!it.q).catch(() => false).then(ok => {
       if (tok !== resolveTok || cur !== t) return;
       if (ok) return playAt(i, start, auto, explicit);
@@ -783,6 +815,12 @@ function updateBox() {
   else if (i) line += " That's the newest.";
   return `<div class="box" id="updbox"><h4>App updates</h4><p>${line}</p>${upd.err ? `<p style="color:var(--acc)">${esc(upd.err)}</p>` : ''}<div class="btns">${btn}</div></div>`;
 }
+function batteryBox() {
+  if (!A || !A.batteryFree) return '';
+  return `<div class="box" id="batbox"><h4>Playing in the background</h4>${A.batteryFree()
+    ? '<p>Battery limits are off for Spovi, so your phone lets it keep playing.</p>'
+    : '<p>Your phone may stop Spovi to save battery while the screen is off. Allow it to run without limits so music keeps going.</p><div class="btns"><button class="btn" data-act="battery">Allow</button></div>'}</div>`;
+}
 function refreshUpdUI() { const b = $('#updbox'); if (b) b.outerHTML = updateBox(); const h = $('#updbanner'); if (h) h.hidden = !(upd.info && upd.info.available); }
 
 /* ================= sync between devices (your own server) ================= */
@@ -1041,6 +1079,7 @@ const VIEWS = {
       <p>${Object.keys(S.stats).length} songs tracked · ${S.disliked.length} marked "not for me" · ${(S.badArtists || []).length} artists hidden.</p>
       <p>YouTube searches left today: <b>${searchesLeft()} of 100</b>. New-artist discovery stops at ${100 - DISCOVERY_BUDGET} left so you can still search; it then uses your library and saved picks. Resets at 10:00 Israel time.</p>
       <div class="btns"><button class="btn ghost" data-act="resetlearn">Reset what it learned</button></div></div>
+    ${batteryBox()}
     ${updateBox()}
     <div class="box"><h4>Sync between devices</h4>
       <p>Keeps your likes, playlists and settings the same on your phone and computer, through your own sync server. Downloads stay on the device that has the files.</p>
@@ -1592,6 +1631,7 @@ document.addEventListener('click', e => {
     case 'replsearch': { const t = replFor, w = replWhy; ask('Search YouTube for', replQuery, q => { if (q.trim()) chooseReplacement(t, w, q.trim()); }, 'Search'); break; }
     case 'replskip': { const t = replFor; closeSheet(); replFor = null; if (replWhy && cur === t) next(false, true); break; }
     case 'syncnow': syncNow(true); break;
+    case 'battery': A.askBattery(); break;
     case 'ytcancel': ytConnN++; closeSheet(); break;
     case 'ytoff': ytConnN++; S.ytAuth = null; saveNow(); render(); toast('YouTube disconnected on this device'); break;
     case 'syncoff': S.syncCfg = null; saveNow(); render(); toast('Sync turned off on this device'); break;
@@ -1739,6 +1779,7 @@ window.app = {
   remote(cmd, arg) {
     if (cmd === 'play') engPlay(); else if (cmd === 'pause') engPause(); else if (cmd === 'toggle') togglePlay();
     else if (cmd === 'next') next(true); else if (cmd === 'prev') prev();
+    else if (cmd === 'tick') { watchPlayback(); if (cur && (playing || wantPlay)) sendNowPlaying(!playing); } // the phone's own clock, every 10 s
     else if (cmd === 'seek' && cur) { engSeek(Math.max(0, +arg || 0) / 1000); setTimeout(() => sendNowPlaying(), 400); }
   },
   back() {
@@ -1760,9 +1801,11 @@ window.app = {
     if (view.name === 'list' && view.key === 'files') render(); else go({ name: 'list', key: 'files' });
   },
   shared: handleShared,
+  // back in front: correct the lock-screen timer, and the battery setting may have changed
+  resumed() { if (cur && (playing || wantPlay)) sendNowPlaying(!playing); if (view.name === 'settings') { const b = $('#batbox'); if (b) b.outerHTML = batteryBox(); } },
   // headphones / Bluetooth connected or disconnected
   outputChanged(connected) {
-    if (S.settings.pauseOnOutput === false || !cur || !playing) return;
+    if (S.settings.pauseOnOutput === false || !cur || !(playing || wantPlay)) return;
     engPause();
     toast(connected ? 'Paused — headphones connected' : 'Paused — headphones disconnected');
   },
@@ -1819,7 +1862,8 @@ if (shared) handleShared(shared);
 let last = performance.now(), lastSess = 0;
 setInterval(() => {
   const now = performance.now();
-  if (playing) listened += Math.min(5, (now - last) / 1000);
+  watchPlayback();
+  if (playing && !stalled) listened += Math.min(5, (now - last) / 1000);
   last = now;
   drawProgress();
   if (cur && playing && engDur() && Math.abs(engDur() - npDur) > 1) sendNowPlaying(); // length became known

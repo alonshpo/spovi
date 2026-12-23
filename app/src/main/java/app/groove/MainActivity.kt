@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.ViewGroup
@@ -111,6 +112,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // Keep the player's process as important as the app itself, also when it isn't on screen.
+        web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         web.addJavascriptInterface(Bridge(), "Android")
 
         outputs = AudioOutputWatcher(this) { connected ->
@@ -143,6 +146,11 @@ class MainActivity : AppCompatActivity() {
 
         pendingShare = sharedText(intent)
         web.loadUrl("https://$HOST/assets/index.html")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        web.evaluateJavascript("window.app&&app.resumed()", null)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -204,8 +212,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun nowPlaying(title: String, artist: String, playing: Boolean, posMs: Double, durMs: Double, art: String) {
-            runOnUiThread { PlaybackService.update(this@MainActivity, title, artist, playing, posMs.toLong(), durMs.toLong(), art) }
+        fun nowPlaying(title: String, artist: String, playing: Boolean, posMs: Double, durMs: Double, art: String, loading: Boolean) {
+            runOnUiThread { PlaybackService.update(this@MainActivity, title, artist, playing, posMs.toLong(), durMs.toLong(), art, loading) }
         }
 
         @JavascriptInterface
@@ -252,6 +260,25 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Exception) {
                 }
                 deliver(id, ok, body)
+            }
+        }
+
+        /** True when the phone's battery saving won't stop Spovi in the background. */
+        @JavascriptInterface
+        fun batteryFree(): Boolean =
+            getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+
+        @JavascriptInterface
+        fun askBattery() {
+            runOnUiThread {
+                try {
+                    startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+                } catch (_: Exception) {
+                    try {
+                        startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    } catch (_: Exception) {
+                    }
+                }
             }
         }
 
