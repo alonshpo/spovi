@@ -132,6 +132,25 @@ async function ytSearch(q, n = 20, anyCategory) {
   });
 }
 
+// YouTube's own details about videos (1 unit of the 10,000 a day for up to 50 videos): length and whether it's music.
+const MAX_PICK = 12 * 60; // Spovi never picks anything longer than this by itself
+async function ytInfo(vids) {
+  const out = {};
+  vids = uniq(vids.filter(Boolean));
+  for (let i = 0; i < vids.length; i += 50) {
+    const j = await ytApi('videos', { part: 'snippet,contentDetails,topicDetails', id: vids.slice(i, i + 50).join(','), maxResults: 50 });
+    for (const v of j.items || []) {
+      const m = /^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(v.contentDetails?.duration || '') || [];
+      out[v.id] = {
+        dur: (+m[1] || 0) * 86400 + (+m[2] || 0) * 3600 + (+m[3] || 0) * 60 + (+m[4] || 0),
+        music: v.snippet?.categoryId === '10' || (v.topicDetails?.topicCategories || []).some(u => /music/i.test(u))
+      };
+    }
+  }
+  return out;
+}
+const songLength = i => !!i && i.dur >= 45 && i.dur <= MAX_PICK;
+
 /* ================= player engine ================= */
 const audio = new Audio(); audio.preload = 'auto';
 let yt = null, ytReady = false, pend = null;
@@ -230,7 +249,10 @@ async function findAlt(t) {
     const hit = words.filter(w => h.includes(w)).length;
     return (words.length ? hit / words.length : 0) + (/topic/i.test(r.artist + ' ' + (r.raw || '')) ? 0.15 : 0);
   };
-  const best = res.filter(r => !bad.has(r.vid)).map(r => ({ r, s: score(r) })).filter(x => x.s >= 0.6).sort((a, b) => b.s - a.s)[0];
+  let info = null;
+  try { info = await ytInfo(res.map(r => r.vid)); } catch (e) {}
+  const fits = r => !info || t.dur > MAX_PICK || songLength(info[r.vid]);
+  const best = res.filter(r => !bad.has(r.vid) && fits(r)).map(r => ({ r, s: score(r) })).filter(x => x.s >= 0.6).sort((a, b) => b.s - a.s)[0];
   if (!best) return false;
   recordReplacement(t, best.r.vid);
   return true;
@@ -545,6 +567,9 @@ async function resolveLazy(t, explicit) {
   if (quota().used >= (explicit ? 100 : DISCOVERY_BUDGET)) return false;
   const res = await ytSearch(t.artist + ' ' + t.title, 5);
   const words = norm(t.title).split(' ').filter(w => w.length > 1);
+  let info = null;
+  try { info = await ytInfo(res.map(r => r.vid)); } catch (e) {}
+  if (info) { const good = res.filter(r => songLength(info[r.vid])); if (!good.length) return false; res.splice(0, res.length, ...good); }
   const best = res.find(r => { const h = norm(r.title + ' ' + r.artist); return words.every(w => h.includes(w)); }) || res[0];
   if (!best) return false;
   t.vid = best.vid;
@@ -560,7 +585,8 @@ async function resolveLazy(t, explicit) {
 const STOP = new Set(('the a an of and or in on at to for from by with feat ft featuring vs x official video audio music song songs ' +
   'lyrics lyric mv pv hd hq 4k full ver version edit extended original soundtrack ost theme main bgm track album remaster remastered ' +
   'live new my your you me we it is are this that what all one no not be part vol episode ep season opening ending op ed ' +
-  'topic channel 1080p 60fps free download mix').split(' '));
+  'topic channel 1080p 60fps free download mix now was who can will dont just like get got when how why up down out as so do but if ' +
+  'im me he she they his her him our us be been has have had there here then than too very more').split(' '));
 const STYLES = ['cover', 'covers', 'remix', 'arrange', 'arrangement', 'orchestra', 'orchestral', 'piano', 'jazz', 'metal', 'rock',
   'lofi', 'chiptune', '8bit', 'acoustic', 'symphonic', 'band', 'guitar', 'violin', 'medley', 'vocal'];
 function themesOf(ids) {
@@ -577,21 +603,27 @@ function themesOf(ids) {
   return { topics, style: style ? style[0] : '' };
 }
 const kwBusy = {};
+// The theme search covers all of YouTube (covers are often filed outside Music), so check every result:
+// it has to be music and as long as a song, not an episode, a stream or an hour-long mix.
+async function musicOnly(search) {
+  const res = await search, info = await ytInfo(res.map(t => t.vid));
+  return res.filter(t => { const i = info[t.vid]; if (i) t.dur = t.dur || i.dur; return songLength(i) && i.music; });
+}
 async function themePicks(ids) {
   const { topics, style } = themesOf(ids);
   if (!topics.length) return [];
   // pick one of the top themes (more common = more likely), so different batches explore different themes
   let r = Math.random() * topics.reduce((a, [, c]) => a + c, 0), k = 0;
   while (k < topics.length - 1 && (r -= topics[k][1]) > 0) k++;
-  const q = (topics[k][0] + (style && style !== topics[k][0] ? ' ' + style : '')).trim();
+  const q = (topics[k][0] + (!style ? ' music' : style !== topics[k][0] ? ' ' + style : '')).trim();
   S.kw = S.kw || {};
   const c = S.kw[q];
-  if (c && Date.now() - c.ts < 7 * 864e5) return c.ids.filter(T);
+  if (c && c.v === 2 && Date.now() - c.ts < 7 * 864e5) return c.ids.filter(T);
   if (!canDiscover()) return [];
   // two batches asking at the same moment share one search
-  const res = await (kwBusy[q] || (kwBusy[q] = ytSearch(q, 50, true).finally(() => { setTimeout(() => delete kwBusy[q], 0); })));
+  const res = await (kwBusy[q] || (kwBusy[q] = musicOnly(ytSearch(q, 50, true)).finally(() => { setTimeout(() => delete kwBusy[q], 0); })));
   res.forEach(t => { if (!S.tracks[t.id]) S.tracks[t.id] = t; });
-  S.kw[q] = { ts: Date.now(), ids: res.map(t => t.id) };
+  S.kw[q] = { v: 2, ts: Date.now(), ids: res.map(t => t.id) };
   const keys = Object.keys(S.kw);
   if (keys.length > 30) keys.sort((a, b) => S.kw[a].ts - S.kw[b].ts).slice(0, keys.length - 30).forEach(x => delete S.kw[x]);
   save();
@@ -624,7 +656,8 @@ async function suggestionsFor(ctxIds, want, exclude = []) {
   const bad = new Set(S.disliked), badArt = new Set(S.badArtists || []);
   const key = id => norm(T(id)?.artist) + '|' + norm(T(id)?.title);
   const have = new Set([...inCtx].map(key));
-  const ok = id => { const t = T(id); return t && !inCtx.has(id) && !bad.has(id) && !badArt.has(norm(t.artist)) && !have.has(key(id)) && (S.stats[id]?.s || 0) < 3; };
+  const mine = new Set([...S.liked, ...S.playlists.flatMap(p => p.ids)]);
+  const ok = id => { const t = T(id); return t && !(t.dur > MAX_PICK && !mine.has(id)) && !inCtx.has(id) && !bad.has(id) && !badArt.has(norm(t.artist)) && !have.has(key(id)) && (S.stats[id]?.s || 0) < 3; };
   const artists = topArtists(ctxIds, 5);
   const known = knownArtists();
   const local = uniq([...S.liked, ...S.playlists.flatMap(p => p.ids), ...S.history, ...files().map(t => t.id)])
@@ -1850,6 +1883,22 @@ try { if (stamp()) saveNow(); else localStorage.setItem(KEY, JSON.stringify(S));
 setTimeout(() => syncNow(false), 1500);
 if (!S.updChecked || Date.now() - S.updChecked > 20 * 36e5) setTimeout(() => checkUpdate(false), 4000);
 
+// Picks saved before results were checked: forget them, and take them out of the queue and history.
+(() => {
+  const old = new Set(Object.values(S.kw || {}).filter(c => c.v !== 2).flatMap(c => c.ids || []));
+  if (!old.size) return;
+  for (const q in S.kw) if (S.kw[q].v !== 2) delete S.kw[q];
+  const own = new Set([...S.liked, ...S.playlists.flatMap(p => p.ids)]);
+  const x = S.session;
+  if (x && x.list) {
+    const at = x.list[x.idx], keepIt = i => !(i.sug && old.has(i.id));
+    const before = x.list.slice(0, x.idx).filter(keepIt).length;
+    if (at && !keepIt(at)) x.pos = 0;
+    x.list = x.list.filter(keepIt); x.idx = Math.max(0, Math.min(before, x.list.length - 1));
+  }
+  S.history = S.history.filter(id => !old.has(id) || own.has(id));
+  save();
+})();
 const sess = S.session;
 if (sess && sess.list && sess.list.length && T(sess.list[sess.idx]?.id)) {
   Object.assign(Q, { list: sess.list, idx: sess.idx, orig: sess.orig || [], ctx: sess.ctx, shuffle: sess.shuffle || 'off', repeat: sess.repeat || 'off' });
