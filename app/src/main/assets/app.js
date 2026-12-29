@@ -404,7 +404,7 @@ function playAt(i, start = 0, auto = true, explicit = false) {
       if (ok) return playAt(i, start, auto, explicit);
       Q.list.splice(i, 1);
       if (explicit) toast(S.settings.apiKey ? "Out of YouTube searches for today — try again after 10:00" : 'Add your YouTube key in Settings to play this');
-      if (Q.list[i]) playAt(i, start, auto); else if (S.settings.autoplay && !explicit) moreLikeThis(8).then(m => m && Q.list[i] ? playAt(i) : endOfQueue()); else endOfQueue();
+      if (Q.list[i]) playAt(i, start, auto); else if (S.settings.autoplay && !explicit) moreLikeThis(PICK_STEP).then(m => m && Q.list[i] ? playAt(i) : endOfQueue()); else endOfQueue();
     });
     return;
   }
@@ -444,7 +444,7 @@ function next(user = true, auto) {
   }
   if (S.settings.autoplay) {
     toast('Keeping the music going with similar songs');
-    moreLikeThis(10).then(ok => ok ? playAt(Q.idx + 1) : endOfQueue());
+    moreLikeThis(PICK_STEP).then(ok => ok ? playAt(Q.idx + 1) : endOfQueue());
     return;
   }
   endOfQueue();
@@ -673,27 +673,18 @@ function offered(ids) {
   for (const id in o) if (now - o[id][0] > REST_DAYS * DAY) delete o[id];
   save();
 }
-// Picks for a set of songs: read the Mixes of several of them and prefer songs that are high up in a Mix,
-// that more than one of your songs leads to, and whose artists you usually let play.
-// Where each pick came from, shown under the song.
-const whyPick = {};
-const sugItem = id => ({ id, sug: true, u: uid(), why: whyPick[id] || '' });
+const whyPick = {}, seedOf = {};
+const sugItem = id => ({ id, sug: true, u: uid(), why: whyPick[id] || '', seed: seedOf[id] || '' });
 const whyText = x => x.why || (isNewArtist(x.id) ? 'New artist' : 'Smart pick');
+// Draws random songs from the whole set and takes ONE pick from the Mix of each, so every new song is based
+// on a different song of yours. Songs already behind a pick in the queue wait until the others had a turn.
 async function mixPicks(ctxIds, want, exclude) {
-  if (!S.settings.apiKey) return [];
+  if (!S.settings.apiKey || want < 1) return [];
   knownCache = null;
-  // First Mixes it hasn't read yet, then the ones it used longest ago, so every shuffle starts somewhere else.
   const songs = shuffleArr(uniq(ctxIds).map(T).filter(t => t && t.kind === 'yt' && t.vid));
-  const unread = songs.filter(t => !mixCached(t.vid)).slice(0, 6);
-  const read = songs.filter(t => mixCached(t.vid)).sort((a, b) => (S.mix[a.vid].u || 0) - (S.mix[b.vid].u || 0));
-  const mixes = [], from = [], t0 = Date.now();
-  const use = async t => { const c = await mixFor(t.vid); if (c.length) { mixes.push(c); from.push(t.title); if (S.mix[t.vid]) S.mix[t.vid].u = Date.now(); } };
-  for (const t of unread) {
-    if (Date.now() - t0 > 8000 && mixes.length + read.length >= 2) break; // enough to start with; more next time
-    await use(t);
-  }
-  for (const t of read) { if (mixes.length >= 6) break; await use(t); }
-  if (!mixes.length) return [];
+  const queued = Q.list.filter(x => x.sug), turns = {}, perArt = {};
+  for (const x of queued) { if (x.seed) turns[x.seed] = (turns[x.seed] || 0) + 1; const a = art(x.id); if (a) perArt[a] = (perArt[a] || 0) + 1; }
+  songs.sort((a, b) => (turns[a.id] || 0) - (turns[b.id] || 0)); // keeps the random order among equals
   const own = new Set([...S.liked, ...S.playlists.flatMap(p => p.ids)]);
   const used = new Set([...ctxIds, ...exclude]);
   const usedVids = new Set([...used].flatMap(id => { const t = T(id); return t ? [t.vid, id.replace(/^yt:/, '')] : []; }));
@@ -701,32 +692,41 @@ async function mixPicks(ctxIds, want, exclude) {
   const bad = new Set(S.disliked), badArt = new Set(S.badArtists || []);
   const taste = {};
   for (const id in S.stats) { const a = art(id); if (a) taste[a] = (taste[a] || 0) + (S.stats[id].p || 0) - 1.5 * (S.stats[id].s || 0); }
-  const disc = S.settings.discovery ?? 1, known = knownArtists(), cand = {};
-  mixes.forEach((m, mi) => m.forEach(([r, vid, title, artist, raw, dur]) => {
-    const id = 'yt:' + vid, a = norm(artist), st = S.stats[id];
-    if (usedVids.has(vid) || titles.has(norm(title)) || bad.has(id) || badArt.has(a)) return;
-    if (st && ((st.s || 0) >= 2 || (!own.has(id) && Date.now() - (st.t || 0) < 3 * DAY))) return; // skipped before, or heard in the last days
-    const o = (S.offered || {})[id], days = st && !own.has(id) ? (Date.now() - (st.t || 0)) / DAY : 99;
-    const rested = (o && Date.now() - o[0] < REST_DAYS * DAY ? 0.15 ** Math.min(o[1], 4) : 1) * (days < REST_DAYS ? 0.1 : 1) * (own.has(id) && disc !== 0 ? 0.25 : 1);
-    if (disc === 0 && !known.has(a)) return;
-    const c = cand[vid] || (cand[vid] = { vid, title, artist, raw, dur, a, from: mi, rested, s: 0, n: 0 });
-    c.s += 1 / (r + 12); c.n++;
-  }));
-  const ranked = Object.values(cand).map(c => {
-    c.s *= 1.3 ** (c.n - 1) * Math.max(0.3, Math.min(1.3, 1 + 0.1 * (taste[c.a] || 0))) * c.rested * (disc === 2 && !known.has(c.a) ? 1.6 : 1) * (0.4 + Math.random() * 1.2);
-    return c;
-  }).sort((x, y) => y.s - x.s);
-  // keep it varied: not too many from one artist or one Mix, and no two versions of the same song
-  const out = [], perArt = {}, perMix = {}, cap = Math.ceil(want / mixes.length) + 1;
-  for (const c of ranked) {
-    if (out.length >= want) break;
-    const tt = norm(c.title);
-    if (titles.has(tt) || (perArt[c.a] || 0) >= 2 || (perMix[c.from] || 0) >= cap) continue;
-    titles.add(tt); perArt[c.a] = (perArt[c.a] || 0) + 1; perMix[c.from] = (perMix[c.from] || 0) + 1;
+  const disc = S.settings.discovery ?? 1, known = knownArtists();
+  // in how many of this set's Mixes (read so far) a song appears: more of your songs leading to it is a good sign
+  const agree = {};
+  for (const t of songs) for (const c of mixCached(t.vid) || []) agree[c[1]] = (agree[c[1]] || 0) + 1;
+  const best = (mix, strict) => {
+    let top = null, topS = 0;
+    for (const [r, vid, title, artist, raw, dur] of mix) {
+      const id = 'yt:' + vid, a = norm(artist), st = S.stats[id];
+      if (usedVids.has(vid) || titles.has(norm(title)) || bad.has(id) || badArt.has(a)) continue;
+      if (st && ((st.s || 0) >= 2 || (!own.has(id) && Date.now() - (st.t || 0) < 3 * DAY))) continue; // skipped before, or heard in the last days
+      if (disc === 0 && !known.has(a)) continue;
+      if (strict && (perArt[a] || 0) >= 2) continue;
+      const o = (S.offered || {})[id], days = st && !own.has(id) ? (Date.now() - (st.t || 0)) / DAY : 99;
+      const rested = (o && Date.now() - o[0] < REST_DAYS * DAY ? 0.15 ** Math.min(o[1], 4) : 1) * (days < REST_DAYS ? 0.1 : 1) * (own.has(id) && disc !== 0 ? 0.25 : 1);
+      const sc = 1 / (r + 12) * 1.3 ** Math.min((agree[vid] || 1) - 1, 4) * Math.max(0.3, Math.min(1.3, 1 + 0.1 * (taste[a] || 0))) * rested
+        * (disc === 2 && !known.has(a) ? 1.6 : 1) * (0.4 + Math.random() * 1.2);
+      if (sc > topS) { topS = sc; top = { id, vid, title, artist, raw, dur, a }; }
+    }
+    return top;
+  };
+  const out = [], t0 = Date.now();
+  let tries = 0;
+  // a small playlist runs out of songs before it runs out of picks: then they get another turn
+  for (let n = 0; out.length < want && songs.length && tries < want * 2 + 2; n++) {
+    tries++;
+    if (out.length && Date.now() - t0 > 15000) break;
+    const seed = songs[n % songs.length], mix = await mixFor(seed.vid);
+    if (!mix.length) { if (Date.now() < mixRest) break; continue; }
+    const c = best(mix, true) || best(mix, false);
+    if (!c) continue;
+    usedVids.add(c.vid); titles.add(norm(c.title)); perArt[c.a] = (perArt[c.a] || 0) + 1;
     const t = mkYt(c.vid, c.title, c.artist);
     if (!t.raw) t.raw = c.raw;
     if (!t.dur) t.dur = c.dur;
-    whyPick[t.id] = `Mix of ${from[c.from]}`;
+    whyPick[t.id] = `Mix of ${seed.title}`; seedOf[t.id] = seed.id;
     out.push(t.id);
   }
   return out;
@@ -803,13 +803,14 @@ async function classicPicks(ctxIds, want, exclude = []) {
     const due = Math.floor((slot + 1) * share) > Math.floor(slot * share); slot++;
     const takeFresh = fi < nFresh && (pi >= pool.length || due);
     const id = takeFresh ? fresh[fi++] : pool[pi++];
-    if (id && !seen.has(id)) { seen.add(id); out.push(id); whyPick[id] = takeFresh ? 'Similar artist' : mine.has(id) ? 'From your library' : 'Artist you play'; }
+    if (id && !seen.has(id)) { seen.add(id); out.push(id); seedOf[id] = ''; whyPick[id] = takeFresh ? 'Similar artist' : mine.has(id) ? 'From your library' : 'Artist you play'; }
   }
   return out;
 }
 let smartTok = 0;
 // While a fresh set of picks is being made, nothing else may add picks: they'd be swapped out again moments later.
 let refreshing = false;
+const PICK_STEP = 4, PICKS_AHEAD = 15;
 async function refreshSmart() {
   const tok = ++smartTok;
   refreshing = Q.shuffle === 'smart' && !!Q.orig.length;
@@ -819,10 +820,10 @@ async function refreshSmart() {
   Q.list = head.concat(rest);
   if (Q.shuffle !== 'smart' || !Q.orig.length) { renderQueue(); return; }
   const every = +S.settings.smartEvery || 3;
-  // first batch: picks for the next ~45 songs; ensurePicks() keeps adding more as you listen
-  const need = Math.min(15, Math.ceil(rest.length / every) + 1);
+  // a few quickly; ensurePicks() then adds the rest further down the queue
+  const need = Math.min(PICK_STEP, Math.ceil(rest.length / every));
   let picks = [];
-  try { picks = await suggestionsFor(rest.slice(0, 45).map(x => x.id), need, Q.orig); } catch (e) {}
+  try { picks = await suggestionsFor(Q.orig, need, Q.orig); } catch (e) {}
   if (tok !== smartTok) return; // a newer refresh took over
   refreshing = false;
   if (Q.shuffle !== 'smart') return;
@@ -847,16 +848,16 @@ async function ensurePicks() {
   const tailInfo = () => {
     const ahead = Q.list.slice(Q.idx + 1);
     let last = -1; ahead.forEach((x, i) => { if (x.sug) last = i; });
-    return { start: Q.idx + 1 + last + 1, plain: ahead.slice(last + 1).filter(x => !x.sug && !x.q).length };
+    return { picks: ahead.filter(x => x.sug).length, start: Q.idx + 1 + last + 1, plain: ahead.slice(last + 1).filter(x => !x.sug && !x.q).length };
   };
   const before = tailInfo();
-  if (before.plain < Math.min(every * 4, every + 9)) return; // still enough picks coming up
+  if (before.plain < every || before.picks >= PICKS_AHEAD) return; // enough picks coming up
   picking = true;
   const tok = smartTok;
+  let more = false;
   try {
-    const window = Q.list.slice(before.start, before.start + 30).filter(x => !x.sug).map(x => x.id);
     const used = Q.list.filter(x => x.sug).map(x => x.id);
-    const picks = await suggestionsFor(window, Math.min(15, Math.ceil(before.plain / every)), [...Q.orig, ...used]);
+    const picks = await suggestionsFor(Q.orig, Math.min(PICK_STEP, PICKS_AHEAD - before.picks, Math.floor(before.plain / every)), [...Q.orig, ...used]);
     if (!picks.length || Q.shuffle !== 'smart' || tok !== smartTok) return; // another playlist or a new set meanwhile
     const { start } = tailInfo();
     const head = Q.list.slice(0, start), out = [];
@@ -867,13 +868,14 @@ async function ensurePicks() {
     }
     Q.list = head.concat(out);
     offered(picks.slice(0, k));
+    more = k > 0;
     saveSession(); renderQueue(true);
-  } catch (e) {} finally { picking = false; if (tok !== smartTok) setTimeout(ensurePicks); }
+  } catch (e) {} finally { picking = false; if (more || tok !== smartTok) setTimeout(ensurePicks); }
 }
 async function moreLikeThis(n) {
   const tok = smartTok;
   const yours = Q.list.filter(x => !x.sug); // follow your own songs, not earlier picks, so it doesn't drift away
-  const seed = uniq((yours.length ? yours : Q.list).slice(-25).map(x => x.id));
+  const seed = Q.orig.length ? Q.orig : uniq((yours.length ? yours : Q.list).slice(-25).map(x => x.id));
   const ids = await suggestionsFor(seed.length ? seed : S.history.slice(0, 25), n, Q.list.map(x => x.id));
   if (!ids.length || tok !== smartTok) return false;
   offered(ids);
@@ -882,7 +884,7 @@ async function moreLikeThis(n) {
   return true;
 }
 let toppingUp = false;
-async function topUp() { if (toppingUp || refreshing) return; toppingUp = true; try { await moreLikeThis(8); } finally { toppingUp = false; } }
+async function topUp() { if (toppingUp || refreshing) return; toppingUp = true; try { await moreLikeThis(PICK_STEP); } finally { toppingUp = false; } }
 function smartMix() {
   const ids = uniq([...S.liked, ...S.history.slice(0, 60), ...S.playlists.flatMap(p => p.ids)]).filter(id => T(id) && !S.disliked.includes(id));
   if (!ids.length) { toast('Like or play a few songs first'); go({ name: 'search' }); return; }
