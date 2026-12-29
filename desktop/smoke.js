@@ -19,14 +19,13 @@ async function mixCheck() {
   try {
     const list = await (await fetch('http://127.0.0.1:9333/json/list')).json();
     const page = list.find(t => t.url.startsWith('https://appassets'));
-    const r = await Promise.race([sleep(30000).then(() => 'timeout'), ask(page.webSocketDebuggerUrl, `new Promise(done => {
-      if (!window.YT || !YT.Player) return done('YouTube player not loaded');
-      const d = document.createElement('div'); document.body.appendChild(d);
-      const p = new YT.Player(d, { width: 200, height: 200, playerVars: { origin: location.origin }, events: { onReady: () => {
-        p.cuePlaylist({ listType: 'playlist', list: 'RDFtutLA63Cp8' });
-        let i = 0; const t = setInterval(() => { const l = p.getPlaylist(); if ((l && l.length > 1) || ++i > 60) { clearInterval(t); done((l ? l.length : 0) + ' songs'); } }, 250);
-      } } });
-    })`, true)]);
+    const r = await Promise.race([sleep(60000).then(() => 'timeout'), ask(page.webSocketDebuggerUrl, `(async () => {
+      const out = [];
+      for (const v of ['FtutLA63Cp8', 'fJ9rUzIMcZQ', 'kXYiU_JCYtU', 'FtutLA63Cp8']) {
+        try { const l = await app.readMix(v); out.push(v + ': ' + l.length + ' songs, ' + l.slice(0, 3)); } catch (e) { out.push(v + ': ' + e.message); }
+      }
+      return out.join(' | ');
+    })()`, true)]);
     console.log('real YouTube Mix in the app:', r);
   } catch (e) { console.log('real YouTube Mix in the app: could not check', e.message); }
 }

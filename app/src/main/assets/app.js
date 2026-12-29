@@ -584,31 +584,41 @@ async function resolveLazy(t, explicit) {
 // silent player opens the Mix list without playing it. That uses no searches; checking the
 // songs in it costs 1 of the 10,000 units a day. Each song's Mix is remembered for a week.
 const MIX_KEEP = 30, MIX_DAYS = 7;
-let mixP = null, mixQ = Promise.resolve(), mixIdle = 0, mixFails = 0, mixRest = 0;
-function closeMixPlayer() { const old = mixP; mixP = null; old && old.then(p => p.destroy()).catch(() => {}).finally(() => $('#mixbox')?.remove()); }
-function openMixPlayer() {
-  if (mixP) return mixP;
-  $('#mixbox')?.remove();
-  const box = document.createElement('div');
-  box.id = 'mixbox'; box.setAttribute('aria-hidden', 'true'); box.innerHTML = '<div></div>';
-  document.body.appendChild(box);
-  return mixP = new Promise((res, rej) => {
-    if (!window.YT || !YT.Player) return rej(new Error('player not loaded'));
-    const late = setTimeout(() => rej(new Error('player timeout')), 12000);
-    const p = new YT.Player(box.firstChild, { width: 200, height: 200, playerVars: { controls: 0, playsinline: 1, origin: location.origin },
-      events: { onReady: () => { clearTimeout(late); p.mute(); res(p); } } });
-  }).catch(e => { mixP = null; box.remove(); throw e; });
-}
+let mixQ = Promise.resolve(), mixFails = 0, mixRest = 0;
+// A new silent player for every Mix: a reused one can hand back the previous song's Mix.
 async function readMix(vid) {
-  const p = await openMixPlayer();
-  const before = (p.getPlaylist() || []).join();
-  p.cuePlaylist({ listType: 'playlist', list: 'RD' + vid });
-  for (let i = 0; i < 32; i++) {
-    await new Promise(r => setTimeout(r, 250));
-    const l = p.getPlaylist();
-    if (l && l.length > 1 && l.join() !== before) return l.slice();
-  }
-  throw new Error('no mix');
+  const box = document.createElement('div');
+  box.className = 'mixbox'; box.setAttribute('aria-hidden', 'true'); box.innerHTML = '<div></div>';
+  document.body.appendChild(box);
+  let p = null;
+  try {
+    if (!window.YT || !YT.Player) throw new Error("YouTube's player hasn't loaded");
+    // the nocookie address, so the Mix is about this song and not about what was played here before
+    await new Promise((res, rej) => {
+      setTimeout(() => rej(new Error("YouTube's player didn't answer")), 12000);
+      p = new YT.Player(box.firstChild, { width: 200, height: 200, host: 'https://www.youtube-nocookie.com', playerVars: { controls: 0, playsinline: 1, origin: location.origin }, events: { onReady: res } });
+    });
+    p.mute();
+    p.cuePlaylist({ listType: 'playlist', list: 'RD' + vid });
+    for (let i = 0; i < 40; i++) {
+      await new Promise(r => setTimeout(r, 250));
+      const l = p.getPlaylist();
+      if (l && l.length > 1) return l.slice();
+    }
+    throw new Error("YouTube didn't return a Mix");
+  } finally { try { p && p.destroy(); } catch (e) {} box.remove(); }
+}
+// Reads a Mix and keeps only the real songs in it.
+async function loadMix(vid) {
+  const list = uniq((await readMix(vid)).filter(v => v !== vid)).slice(0, 40);
+  const info = await ytInfo(list), out = [];
+  list.forEach((v, r) => {
+    const x = info[v];
+    if (!x || !x.music || !x.embed || !songLength(x)) return;
+    const n = cleanTitle(x.title, x.channel);
+    out.push([r, v, n.title, n.artist, decode(x.title), x.dur]);
+  });
+  return out.slice(0, MIX_KEEP);
 }
 const mixCached = vid => { const c = S.mix && S.mix[vid]; return c && Date.now() - c.ts < MIX_DAYS * DAY ? c.c : null; };
 // Songs from one Mix, best first: [place in the Mix, video, title, artist, original title, seconds]
@@ -616,31 +626,44 @@ function mixFor(vid) {
   const job = mixQ.then(async () => {
     const c = mixCached(vid); if (c) return c;
     if (Date.now() < mixRest || navigator.onLine === false) return [];
-    clearTimeout(mixIdle);
     try {
-      const list = (await readMix(vid)).filter(v => v !== vid).slice(0, 40);
+      const out = await loadMix(vid);
       mixFails = 0;
-      const info = await ytInfo(list);
-      const out = [];
-      list.forEach((v, r) => {
-        const x = info[v];
-        if (!x || !x.music || !x.embed || !songLength(x)) return;
-        const n = cleanTitle(x.title, x.channel);
-        out.push([r, v, n.title, n.artist, decode(x.title), x.dur]);
-      });
       S.mix = S.mix || {};
-      S.mix[vid] = { ts: Date.now(), c: out.slice(0, MIX_KEEP) };
+      S.mix[vid] = { ts: Date.now(), c: out };
+      S.mixStat = { ts: Date.now(), ok: true };
       const keys = Object.keys(S.mix);
       if (keys.length > 120) keys.sort((a, b) => S.mix[a].ts - S.mix[b].ts).slice(0, keys.length - 120).forEach(k => delete S.mix[k]);
       save();
       return S.mix[vid].c;
     } catch (e) {
-      if (++mixFails >= 3) { mixRest = Date.now() + 30 * 6e4; mixFails = 0; } // not working right now: use the other way for a while
+      S.mixStat = { ts: Date.now(), ok: false, err: e.message };
+      if (++mixFails >= 3) { mixRest = Date.now() + 5 * 6e4; mixFails = 0; } // not working right now: use the other way for a while
       return [];
-    } finally { clearTimeout(mixIdle); mixIdle = setTimeout(closeMixPlayer, 30000); }
+    }
   });
   mixQ = job.catch(() => {});
   return job;
+}
+// Settings → Test a Mix: reads one now and shows what's in it.
+async function testMix() {
+  const all = uniq([...S.playlists.flatMap(p => p.ids), ...S.liked]).map(T).filter(t => t && t.kind === 'yt' && t.vid);
+  if (!all.length) { toast('Add some YouTube songs first'); return; }
+  if (!S.settings.apiKey) { toast('Add your YouTube key first'); return; }
+  const t = all[Math.floor(Math.random() * all.length)];
+  toast(`Reading the Mix of "${t.title}"…`);
+  let html, ok = [{ label: 'OK', icon: 'close' }];
+  try {
+    const c = await loadMix(t.vid);
+    S.mixStat = { ts: Date.now(), ok: true }; mixRest = mixFails = 0;
+    html = c.length ? `<h4>Mixes work on this device</h4><p class="sub">From the Mix of "${esc(t.title)}":</p>${songList(c.slice(0, 15).map(x => songName({ title: x[2], artist: x[3] })))}`
+      : `<h4>Nothing usable in this Mix</h4><p class="sub">YouTube answered for "${esc(t.title)}", but nothing in it was a normal-length song. Try again with another song.</p>`;
+  } catch (e) {
+    S.mixStat = { ts: Date.now(), ok: false, err: e.message };
+    html = `<h4>Mixes didn't work</h4><p class="sub">For "${esc(t.title)}": ${esc(e.message)}</p>`;
+  }
+  save(); if (view.name === 'settings') render();
+  choiceSheet(html, ok);
 }
 // Remembers which songs smart shuffle already offered (played or not), so it comes up with others next time.
 const REST_DAYS = 14;
@@ -652,6 +675,10 @@ function offered(ids) {
 }
 // Picks for a set of songs: read the Mixes of several of them and prefer songs that are high up in a Mix,
 // that more than one of your songs leads to, and whose artists you usually let play.
+// Where each pick came from, shown under the song.
+const whyPick = {};
+const sugItem = id => ({ id, sug: true, u: uid(), why: whyPick[id] || '' });
+const whyText = x => x.why || (isNewArtist(x.id) ? 'New artist' : 'Smart pick');
 async function mixPicks(ctxIds, want, exclude) {
   if (!S.settings.apiKey) return [];
   knownCache = null;
@@ -659,8 +686,8 @@ async function mixPicks(ctxIds, want, exclude) {
   const songs = shuffleArr(uniq(ctxIds).map(T).filter(t => t && t.kind === 'yt' && t.vid));
   const unread = songs.filter(t => !mixCached(t.vid)).slice(0, 6);
   const read = songs.filter(t => mixCached(t.vid)).sort((a, b) => (S.mix[a.vid].u || 0) - (S.mix[b.vid].u || 0));
-  const mixes = [], t0 = Date.now();
-  const use = async t => { const c = await mixFor(t.vid); if (c.length) { mixes.push(c); if (S.mix[t.vid]) S.mix[t.vid].u = Date.now(); } };
+  const mixes = [], from = [], t0 = Date.now();
+  const use = async t => { const c = await mixFor(t.vid); if (c.length) { mixes.push(c); from.push(t.title); if (S.mix[t.vid]) S.mix[t.vid].u = Date.now(); } };
   for (const t of unread) {
     if (Date.now() - t0 > 8000 && mixes.length + read.length >= 2) break; // enough to start with; more next time
     await use(t);
@@ -675,14 +702,14 @@ async function mixPicks(ctxIds, want, exclude) {
   const taste = {};
   for (const id in S.stats) { const a = art(id); if (a) taste[a] = (taste[a] || 0) + (S.stats[id].p || 0) - 1.5 * (S.stats[id].s || 0); }
   const disc = S.settings.discovery ?? 1, known = knownArtists(), cand = {};
-  mixes.forEach((m, from) => m.forEach(([r, vid, title, artist, raw, dur]) => {
+  mixes.forEach((m, mi) => m.forEach(([r, vid, title, artist, raw, dur]) => {
     const id = 'yt:' + vid, a = norm(artist), st = S.stats[id];
     if (usedVids.has(vid) || titles.has(norm(title)) || bad.has(id) || badArt.has(a)) return;
     if (st && ((st.s || 0) >= 2 || (!own.has(id) && Date.now() - (st.t || 0) < 3 * DAY))) return; // skipped before, or heard in the last days
     const o = (S.offered || {})[id], days = st && !own.has(id) ? (Date.now() - (st.t || 0)) / DAY : 99;
     const rested = (o && Date.now() - o[0] < REST_DAYS * DAY ? 0.15 ** Math.min(o[1], 4) : 1) * (days < REST_DAYS ? 0.1 : 1) * (own.has(id) && disc !== 0 ? 0.25 : 1);
     if (disc === 0 && !known.has(a)) return;
-    const c = cand[vid] || (cand[vid] = { vid, title, artist, raw, dur, a, from, rested, s: 0, n: 0 });
+    const c = cand[vid] || (cand[vid] = { vid, title, artist, raw, dur, a, from: mi, rested, s: 0, n: 0 });
     c.s += 1 / (r + 12); c.n++;
   }));
   const ranked = Object.values(cand).map(c => {
@@ -699,6 +726,7 @@ async function mixPicks(ctxIds, want, exclude) {
     const t = mkYt(c.vid, c.title, c.artist);
     if (!t.raw) t.raw = c.raw;
     if (!t.dur) t.dur = c.dur;
+    whyPick[t.id] = `Mix of ${from[c.from]}`;
     out.push(t.id);
   }
   return out;
@@ -775,7 +803,7 @@ async function classicPicks(ctxIds, want, exclude = []) {
     const due = Math.floor((slot + 1) * share) > Math.floor(slot * share); slot++;
     const takeFresh = fi < nFresh && (pi >= pool.length || due);
     const id = takeFresh ? fresh[fi++] : pool[pi++];
-    if (id && !seen.has(id)) { seen.add(id); out.push(id); }
+    if (id && !seen.has(id)) { seen.add(id); out.push(id); whyPick[id] = takeFresh ? 'Similar artist' : mine.has(id) ? 'From your library' : 'Artist you play'; }
   }
   return out;
 }
@@ -803,7 +831,7 @@ async function refreshSmart() {
   const out = []; let n = 0, k = 0;
   for (const x of rest) {
     out.push(x);
-    if (!x.q && ++n % every === 0 && k < picks.length) { keep(picks[k]); out.push({ id: picks[k++], sug: true, u: uid() }); }
+    if (!x.q && ++n % every === 0 && k < picks.length) { keep(picks[k]); out.push(sugItem(picks[k++])); }
   }
   Q.list = h2.concat(out);
   offered(picks.slice(0, k));
@@ -835,7 +863,7 @@ async function ensurePicks() {
     let n = 0, k = 0;
     for (const x of Q.list.slice(start)) {
       out.push(x);
-      if (!x.sug && !x.q && ++n % every === 0 && k < picks.length) { keep(picks[k]); out.push({ id: picks[k++], sug: true, u: uid() }); }
+      if (!x.sug && !x.q && ++n % every === 0 && k < picks.length) { keep(picks[k]); out.push(sugItem(picks[k++])); }
     }
     Q.list = head.concat(out);
     offered(picks.slice(0, k));
@@ -849,7 +877,7 @@ async function moreLikeThis(n) {
   const ids = await suggestionsFor(seed.length ? seed : S.history.slice(0, 25), n, Q.list.map(x => x.id));
   if (!ids.length || tok !== smartTok) return false;
   offered(ids);
-  ids.forEach(id => { keep(id); Q.list.push({ id, sug: true, u: uid() }); });
+  ids.forEach(id => { keep(id); Q.list.push(sugItem(id)); });
   saveSession(); renderQueue();
   return true;
 }
@@ -1201,7 +1229,8 @@ const VIEWS = {
     <div class="box"><h4>Smart shuffle learns from you</h4>
       <p>${Object.keys(S.stats).length} songs tracked · ${S.disliked.length} marked "not for me" · ${(S.badArtists || []).length} artists hidden.</p>
       <p>YouTube searches left today: <b>${searchesLeft()} of 100</b>. Smart shuffle finds songs through YouTube Mixes, which don't use searches. Resets at 10:00 Israel time.</p>
-      <div class="btns"><button class="btn ghost" data-act="resetlearn">Reset what it learned</button></div></div>
+      <p>Mixes: ${!S.mixStat ? 'not used yet on this device.' : S.mixStat.ok ? '<b>working</b>. Last read ' + new Date(S.mixStat.ts).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + '.' : `<b>not working</b> (${esc(S.mixStat.err || 'unknown')}), so picks come from similar artists and your library.`}</p>
+      <div class="btns"><button class="btn ghost" data-act="mixtest">Test a Mix</button><button class="btn ghost" data-act="resetlearn">Reset what it learned</button></div></div>
     ${batteryBox()}
     ${updateBox()}
     <div class="box"><h4>Sync between devices</h4>
@@ -1260,7 +1289,7 @@ function updateNow() {
   const it = curItem();
   $('#sugBar').hidden = !(it && it.sug);
   knownCache = null;
-  $('#sugTxt').textContent = it && it.sug && isNewArtist(it.id) ? 'New artist for you' : 'Picked by smart shuffle';
+  $('#sugTxt').textContent = it && it.sug ? whyText(it) : '';
   $('#sugIc').innerHTML = ic('sparkle', 16);
   const tgt = sugTarget(); $('#sugAdd').textContent = tgt ? 'Add to ' + tgt.name : 'Like it';
   const sb = $('#bShuf'); sb.innerHTML = ic(Q.shuffle === 'smart' ? 'sparkle' : 'shuffle');
@@ -1295,7 +1324,7 @@ function renderQueue(quiet) {
   knownCache = null;
   const now = cur ? `<h5>Now playing</h5><div class="row now">${artHTML(cur)}<span class="rt"><b>${esc(cur.title)}</b><small>${esc(cur.artist || '')}</small></span></div>` : '';
   const up = Q.list.slice(Q.idx + 1, Q.idx + 101);
-  const item = (x, i) => { const t = T(x.id); if (!t) return ''; return `<div class="row qrow" data-act="qplay" data-i="${Q.idx + 1 + i}" data-u="${x.u}" style="--d:${Math.min(i, 12) * 22}ms"><span class="grip" aria-label="Drag to reorder" title="Drag to reorder">${ic('grip', 20)}</span>${artHTML(t)}<span class="rt"><b>${esc(t.title)}</b><small>${x.sug ? `<i class="badge sug">${ic('sparkle', 11)}</i>${isNewArtist(x.id) ? 'New artist' : 'Smart pick'} · ` : x.q ? 'Queued by you · ' : ''}${esc(t.artist || '')}</small></span><button class="ib" data-act="qmore" data-u="${x.u}" aria-label="More">${ic('more', 22)}</button></div>`; };
+  const item = (x, i) => { const t = T(x.id); if (!t) return ''; return `<div class="row qrow" data-act="qplay" data-i="${Q.idx + 1 + i}" data-u="${x.u}" style="--d:${Math.min(i, 12) * 22}ms"><span class="grip" aria-label="Drag to reorder" title="Drag to reorder">${ic('grip', 20)}</span>${artHTML(t)}<span class="rt"><b>${esc(t.title)}</b><small>${x.sug ? `<i class="badge sug">${ic('sparkle', 11)}</i>${esc(whyText(x))} · ` : x.q ? 'Queued by you · ' : ''}${esc(t.artist || '')}</small></span><button class="ib" data-act="qmore" data-u="${x.u}" aria-label="More">${ic('more', 22)}</button></div>`; };
   el.dataset.shown = '1';
   el.innerHTML = now + (up.length ? `<h5>Next${Q.ctx?.name ? ' from ' + esc(Q.ctx.name) : ''}</h5>${up.map(item).join('')}` : `<div class="empty">Nothing queued after this song.</div>`);
 }
@@ -1442,7 +1471,7 @@ async function ytApi(path, params, opt = {}) {
   const k = (S.settings.apiKey || '').trim();
   const headers = {}, q = Object.assign({}, params);
   let tok = '';
-  if (ytOn()) { try { tok = await ytToken(); } catch (e) { if (opt.auth) throw e; } }
+  if (ytOn() && !opt.keyOnly) { try { tok = await ytToken(); } catch (e) { if (opt.auth) throw e; } }
   if (tok) headers.Authorization = 'Bearer ' + tok;
   else if (opt.auth) throw new Error('noauth');
   else if (!k) throw new Error('nokey');
@@ -1454,6 +1483,7 @@ async function ytApi(path, params, opt = {}) {
   let j = {};
   try { j = txt ? JSON.parse(txt) : {}; } catch (e) {}
   if (j.error || !r.ok) {
+    if (tok && !opt.auth && k && r.status !== 404) return ytApi(path, params, { keyOnly: true }); // the sign-in was refused: the key can still read
     const er = new Error(j.error?.errors?.[0]?.reason || j.error?.message || 'error ' + r.status);
     er.status = r.status; throw er;
   }
@@ -1755,6 +1785,7 @@ document.addEventListener('click', e => {
     case 'replskip': { const t = replFor; closeSheet(); replFor = null; if (replWhy && cur === t) next(false, true); break; }
     case 'syncnow': syncNow(true); break;
     case 'battery': A.askBattery(); break;
+    case 'mixtest': testMix(); break;
     case 'ytcancel': ytConnN++; closeSheet(); break;
     case 'ytoff': ytConnN++; S.ytAuth = null; saveNow(); render(); toast('YouTube disconnected on this device'); break;
     case 'syncoff': S.syncCfg = null; saveNow(); render(); toast('Sync turned off on this device'); break;
@@ -1924,6 +1955,7 @@ window.app = {
     if (view.name === 'list' && view.key === 'files') render(); else go({ name: 'list', key: 'files' });
   },
   shared: handleShared,
+  readMix, // used by the release check
   // back in front: correct the lock-screen timer, and the battery setting may have changed
   resumed() { if (cur && (playing || wantPlay)) sendNowPlaying(!playing); if (view.name === 'settings') { const b = $('#batbox'); if (b) b.outerHTML = batteryBox(); } },
   // headphones / Bluetooth connected or disconnected
@@ -1975,7 +2007,7 @@ if (!S.updChecked || Date.now() - S.updChecked > 20 * 36e5) setTimeout(() => che
 
 // Smart shuffle now uses YouTube Mixes: forget what the old title search found and its picks still in the queue.
 (() => {
-  if (S.algo === 3) return;
+  if (S.algo >= 3) return;
   S.algo = 3;
   const old = new Set(Object.values(S.kw || {}).flatMap(c => c.ids || []));
   delete S.kw;
@@ -1985,6 +2017,12 @@ if (!S.updChecked || Date.now() - S.updChecked > 20 * 36e5) setTimeout(() => che
   S.history = S.history.filter(id => !old.has(id) || own.has(id));
   save();
 })();
+if (S.algo !== 4) { // older versions could store a Mix under the wrong song
+  S.algo = 4; S.mix = {};
+  const x = S.session;
+  if (x && x.list) x.list = x.list.filter((it, i) => i <= x.idx || !it.sug);
+  save();
+}
 const sess = S.session;
 if (sess && sess.list && sess.list.length && T(sess.list[sess.idx]?.id)) {
   Object.assign(Q, { list: sess.list, idx: sess.idx, orig: sess.orig || [], ctx: sess.ctx, shuffle: sess.shuffle || 'off', repeat: sess.repeat || 'off' });
