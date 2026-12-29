@@ -138,10 +138,11 @@ async function ytInfo(vids) {
   const out = {};
   vids = uniq(vids.filter(Boolean));
   for (let i = 0; i < vids.length; i += 50) {
-    const j = await ytApi('videos', { part: 'snippet,contentDetails,topicDetails', id: vids.slice(i, i + 50).join(','), maxResults: 50 });
+    const j = await ytApi('videos', { part: 'snippet,contentDetails,topicDetails,status', id: vids.slice(i, i + 50).join(','), maxResults: 50 });
     for (const v of j.items || []) {
       const m = /^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(v.contentDetails?.duration || '') || [];
       out[v.id] = {
+        title: v.snippet?.title || '', channel: v.snippet?.channelTitle || '', embed: v.status?.embeddable !== false,
         dur: (+m[1] || 0) * 86400 + (+m[2] || 0) * 3600 + (+m[3] || 0) * 60 + (+m[4] || 0),
         music: v.snippet?.categoryId === '10' || (v.topicDetails?.topicCategories || []).some(u => /music/i.test(u))
       };
@@ -578,56 +579,116 @@ async function resolveLazy(t, explicit) {
   return true;
 }
 
-/* ================= theme picks: search YouTube for what your songs are about ================= */
-// Songs whose "artist" is a channel or a game (covers, game music, Touhou arrangements...) aren't on
-// Deezer, so Spovi also looks at the titles, finds themes that repeat ("touhou", "cover", a game's name)
-// and searches YouTube for more of the same. One search gives up to 50 songs and is reused for a week.
-const STOP = new Set(('the a an of and or in on at to for from by with feat ft featuring vs x official video audio music song songs ' +
-  'lyrics lyric mv pv hd hq 4k full ver version edit extended original soundtrack ost theme main bgm track album remaster remastered ' +
-  'live new my your you me we it is are this that what all one no not be part vol episode ep season opening ending op ed ' +
-  'topic channel 1080p 60fps free download mix now was who can will dont just like get got when how why up down out as so do but if ' +
-  'im me he she they his her him our us be been has have had there here then than too very more').split(' '));
-const STYLES = ['cover', 'covers', 'remix', 'arrange', 'arrangement', 'orchestra', 'orchestral', 'piano', 'jazz', 'metal', 'rock',
-  'lofi', 'chiptune', '8bit', 'acoustic', 'symphonic', 'band', 'guitar', 'violin', 'medley', 'vocal'];
-function themesOf(ids) {
-  const df = {};
-  for (const id of uniq(ids)) {
-    const t = T(id); if (!t) continue;
-    const words = new Set(norm((t.raw || '') + ' ' + t.title).split(' ').filter(w => !STOP.has(w) && !/^\d+$/.test(w) && (w.length > 2 || /[^\x00-\x7f]/.test(w))));
-    for (const w of words) df[w] = (df[w] || 0) + 1;
+/* ================= YouTube Mixes: what people who play this song also play ================= */
+// Every song on YouTube has a "Mix", built from what other listeners play together with it. A second,
+// silent player opens the Mix list without playing it. That uses no searches; checking the
+// songs in it costs 1 of the 10,000 units a day. Each song's Mix is remembered for two weeks.
+const MIX_KEEP = 25, MIX_DAYS = 14;
+let mixP = null, mixQ = Promise.resolve(), mixIdle = 0, mixFails = 0, mixRest = 0;
+function closeMixPlayer() { const old = mixP; mixP = null; old && old.then(p => p.destroy()).catch(() => {}).finally(() => $('#mixbox')?.remove()); }
+function openMixPlayer() {
+  if (mixP) return mixP;
+  $('#mixbox')?.remove();
+  const box = document.createElement('div');
+  box.id = 'mixbox'; box.setAttribute('aria-hidden', 'true'); box.innerHTML = '<div></div>';
+  document.body.appendChild(box);
+  return mixP = new Promise((res, rej) => {
+    if (!window.YT || !YT.Player) return rej(new Error('player not loaded'));
+    const late = setTimeout(() => rej(new Error('player timeout')), 12000);
+    const p = new YT.Player(box.firstChild, { width: 200, height: 200, playerVars: { controls: 0, playsinline: 1, origin: location.origin },
+      events: { onReady: () => { clearTimeout(late); p.mute(); res(p); } } });
+  }).catch(e => { mixP = null; box.remove(); throw e; });
+}
+async function readMix(vid) {
+  const p = await openMixPlayer();
+  const before = (p.getPlaylist() || []).join();
+  p.cuePlaylist({ listType: 'playlist', list: 'RD' + vid });
+  for (let i = 0; i < 32; i++) {
+    await new Promise(r => setTimeout(r, 250));
+    const l = p.getPlaylist();
+    if (l && l.length > 1 && l.join() !== before) return l.slice();
   }
-  const n = uniq(ids).length;
-  const ranked = Object.entries(df).filter(([, c]) => c >= Math.max(3, n * 0.08)).sort((a, b) => b[1] - a[1]);
-  const style = ranked.find(([w]) => STYLES.includes(w));
-  const topics = ranked.filter(([w]) => !STYLES.includes(w)).slice(0, 4);
-  return { topics, style: style ? style[0] : '' };
+  throw new Error('no mix');
 }
-const kwBusy = {};
-// The theme search covers all of YouTube (covers are often filed outside Music), so check every result:
-// it has to be music and as long as a song, not an episode, a stream or an hour-long mix.
-async function musicOnly(search) {
-  const res = await search, info = await ytInfo(res.map(t => t.vid));
-  return res.filter(t => { const i = info[t.vid]; if (i) t.dur = t.dur || i.dur; return songLength(i) && i.music; });
+const mixCached = vid => { const c = S.mix && S.mix[vid]; return c && Date.now() - c.ts < MIX_DAYS * DAY ? c.c : null; };
+// Songs from one Mix, best first: [place in the Mix, video, title, artist, original title, seconds]
+function mixFor(vid) {
+  const job = mixQ.then(async () => {
+    const c = mixCached(vid); if (c) return c;
+    if (Date.now() < mixRest || navigator.onLine === false) return [];
+    clearTimeout(mixIdle);
+    try {
+      const list = (await readMix(vid)).filter(v => v !== vid).slice(0, 40);
+      mixFails = 0;
+      const info = await ytInfo(list);
+      const out = [];
+      list.forEach((v, r) => {
+        const x = info[v];
+        if (!x || !x.music || !x.embed || !songLength(x)) return;
+        const n = cleanTitle(x.title, x.channel);
+        out.push([r, v, n.title, n.artist, decode(x.title), x.dur]);
+      });
+      S.mix = S.mix || {};
+      S.mix[vid] = { ts: Date.now(), c: out.slice(0, MIX_KEEP) };
+      const keys = Object.keys(S.mix);
+      if (keys.length > 120) keys.sort((a, b) => S.mix[a].ts - S.mix[b].ts).slice(0, keys.length - 120).forEach(k => delete S.mix[k]);
+      save();
+      return S.mix[vid].c;
+    } catch (e) {
+      if (++mixFails >= 3) { mixRest = Date.now() + 30 * 6e4; mixFails = 0; } // not working right now: use the other way for a while
+      return [];
+    } finally { clearTimeout(mixIdle); mixIdle = setTimeout(closeMixPlayer, 30000); }
+  });
+  mixQ = job.catch(() => {});
+  return job;
 }
-async function themePicks(ids) {
-  const { topics, style } = themesOf(ids);
-  if (!topics.length) return [];
-  // pick one of the top themes (more common = more likely), so different batches explore different themes
-  let r = Math.random() * topics.reduce((a, [, c]) => a + c, 0), k = 0;
-  while (k < topics.length - 1 && (r -= topics[k][1]) > 0) k++;
-  const q = (topics[k][0] + (!style ? ' music' : style !== topics[k][0] ? ' ' + style : '')).trim();
-  S.kw = S.kw || {};
-  const c = S.kw[q];
-  if (c && c.v === 2 && Date.now() - c.ts < 7 * 864e5) return c.ids.filter(T);
-  if (!canDiscover()) return [];
-  // two batches asking at the same moment share one search
-  const res = await (kwBusy[q] || (kwBusy[q] = musicOnly(ytSearch(q, 50, true)).finally(() => { setTimeout(() => delete kwBusy[q], 0); })));
-  res.forEach(t => { if (!S.tracks[t.id]) S.tracks[t.id] = t; });
-  S.kw[q] = { v: 2, ts: Date.now(), ids: res.map(t => t.id) };
-  const keys = Object.keys(S.kw);
-  if (keys.length > 30) keys.sort((a, b) => S.kw[a].ts - S.kw[b].ts).slice(0, keys.length - 30).forEach(x => delete S.kw[x]);
-  save();
-  return S.kw[q].ids;
+// Picks for a set of songs: read the Mixes of several of them and prefer songs that are high up in a Mix,
+// that more than one of your songs leads to, and whose artists you usually let play.
+async function mixPicks(ctxIds, want, exclude) {
+  if (!S.settings.apiKey) return [];
+  knownCache = null;
+  const seeds = shuffleArr(uniq(ctxIds).map(T).filter(t => t && t.kind === 'yt' && t.vid)).slice(0, 6);
+  seeds.sort((a, b) => !!mixCached(b.vid) - !!mixCached(a.vid));
+  const mixes = [], t0 = Date.now();
+  for (const t of seeds) {
+    if (mixes.length >= 2 && !mixCached(t.vid) && Date.now() - t0 > 9000) break; // enough to start with; more next time
+    const c = await mixFor(t.vid);
+    if (c.length) mixes.push(c);
+  }
+  if (!mixes.length) return [];
+  const own = new Set([...S.liked, ...S.playlists.flatMap(p => p.ids)]);
+  const used = new Set([...ctxIds, ...exclude]);
+  const usedVids = new Set([...used].flatMap(id => { const t = T(id); return t ? [t.vid, id.replace(/^yt:/, '')] : []; }));
+  const titles = new Set([...used].map(id => norm(T(id)?.title)));
+  const bad = new Set(S.disliked), badArt = new Set(S.badArtists || []);
+  const taste = {};
+  for (const id in S.stats) { const a = art(id); if (a) taste[a] = (taste[a] || 0) + (S.stats[id].p || 0) - 1.5 * (S.stats[id].s || 0); }
+  const disc = S.settings.discovery ?? 1, known = knownArtists(), cand = {};
+  mixes.forEach((m, from) => m.forEach(([r, vid, title, artist, raw, dur]) => {
+    const id = 'yt:' + vid, a = norm(artist), st = S.stats[id];
+    if (usedVids.has(vid) || titles.has(norm(title)) || bad.has(id) || badArt.has(a)) return;
+    if (st && ((st.s || 0) >= 2 || (!own.has(id) && Date.now() - (st.t || 0) < 3 * DAY))) return; // skipped before, or heard in the last days
+    if (disc === 0 && !known.has(a)) return;
+    const c = cand[vid] || (cand[vid] = { vid, title, artist, raw, dur, a, from, s: 0, n: 0 });
+    c.s += 1 / (r + 8); c.n++;
+  }));
+  const ranked = Object.values(cand).map(c => {
+    c.s *= 1.3 ** (c.n - 1) * Math.max(0.3, Math.min(1.8, 1 + 0.15 * (taste[c.a] || 0))) * (disc === 2 && !known.has(c.a) ? 1.6 : 1) * (0.75 + Math.random() * 0.5);
+    return c;
+  }).sort((x, y) => y.s - x.s);
+  // keep it varied: not too many from one artist or one Mix, and no two versions of the same song
+  const out = [], perArt = {}, perMix = {}, cap = Math.ceil(want / mixes.length) + 1;
+  for (const c of ranked) {
+    if (out.length >= want) break;
+    const tt = norm(c.title);
+    if (titles.has(tt) || (perArt[c.a] || 0) >= 2 || (perMix[c.from] || 0) >= cap) continue;
+    titles.add(tt); perArt[c.a] = (perArt[c.a] || 0) + 1; perMix[c.from] = (perMix[c.from] || 0) + 1;
+    const t = mkYt(c.vid, c.title, c.artist);
+    if (!t.raw) t.raw = c.raw;
+    if (!t.dur) t.dur = c.dur;
+    out.push(t.id);
+  }
+  return out;
 }
 
 /* ================= smart shuffle picks ================= */
@@ -648,9 +709,15 @@ function knownArtists() {
 let knownCache = null;
 const isNewArtist = id => { const a = art(id); return !!a && !(knownCache || (knownCache = knownArtists())).has(a); };
 const DISC = [0, 0.3, 0.6]; // share of picks from artists you don't know yet
-// Songs that fit a set: more from the same artists, songs from similar artists you haven't heard,
-// and fitting songs from your own library.
 async function suggestionsFor(ctxIds, want, exclude = []) {
+  const picks = await mixPicks(ctxIds, want, exclude);
+  // "Familiar" may leave gaps, and without Mixes (offline, YouTube trouble) this way takes over completely
+  if (picks.length && (picks.length >= want || (S.settings.discovery ?? 1) !== 0)) return picks;
+  return picks.concat((await classicPicks(ctxIds, want - picks.length, [...exclude, ...picks])));
+}
+// The fallback, without YouTube Mixes. Songs that fit a set: more from the same artists, songs from similar artists you haven't heard,
+// and fitting songs from your own library.
+async function classicPicks(ctxIds, want, exclude = []) {
   knownCache = null;
   const inCtx = new Set([...ctxIds, ...exclude]);
   const bad = new Set(S.disliked), badArt = new Set(S.badArtists || []);
@@ -681,8 +748,6 @@ async function suggestionsFor(ctxIds, want, exclude = []) {
     }));
   }
   // Out of searches or offline: fall back to YouTube results saved earlier.
-  // what the songs are about (works for covers, game music and YouTube-only artists)
-  try { same = same.concat(shuffleArr(await themePicks(ctxIds)).slice(0, 25)); } catch (e) {}
   if (!same.length) for (const a of artists) if (S.sug[a]) same = same.concat(S.sug[a].ids.filter(T));
   same = shuffleArr(uniq(same)).filter(ok);
   fresh = shuffleArr(uniq(fresh)).filter(ok);
@@ -756,7 +821,8 @@ async function ensurePicks() {
   } catch (e) {} finally { picking = false; }
 }
 async function moreLikeThis(n) {
-  const seed = uniq(Q.list.slice(-25).map(x => x.id));
+  const yours = Q.list.filter(x => !x.sug); // follow your own songs, not earlier picks, so it doesn't drift away
+  const seed = uniq((yours.length ? yours : Q.list).slice(-25).map(x => x.id));
   const ids = await suggestionsFor(seed.length ? seed : S.history.slice(0, 25), n, Q.list.map(x => x.id));
   if (!ids.length) return false;
   ids.forEach(id => { keep(id); Q.list.push({ id, sug: true, u: uid() }); });
@@ -1110,7 +1176,7 @@ const VIEWS = {
     </div>
     <div class="box"><h4>Smart shuffle learns from you</h4>
       <p>${Object.keys(S.stats).length} songs tracked · ${S.disliked.length} marked "not for me" · ${(S.badArtists || []).length} artists hidden.</p>
-      <p>YouTube searches left today: <b>${searchesLeft()} of 100</b>. New-artist discovery stops at ${100 - DISCOVERY_BUDGET} left so you can still search; it then uses your library and saved picks. Resets at 10:00 Israel time.</p>
+      <p>YouTube searches left today: <b>${searchesLeft()} of 100</b>. Smart shuffle finds songs through YouTube Mixes, which don't use searches. Resets at 10:00 Israel time.</p>
       <div class="btns"><button class="btn ghost" data-act="resetlearn">Reset what it learned</button></div></div>
     ${batteryBox()}
     ${updateBox()}
@@ -1676,7 +1742,7 @@ document.addEventListener('click', e => {
       render(); break;
     }
     case 'testkey': ytSearch('music', 1).then(() => toast('Your key works')).catch(er => toast(er.message === 'nokey' ? 'Add a key first' : 'Key problem: ' + er.message)); break;
-    case 'resetlearn': confirmSheet('Reset smart shuffle?', 'Clears skips, play counts and "not for me" picks.', 'Reset', () => { S.stats = {}; S.disliked = []; S.sug = {}; S.badArtists = []; save(); render(); toast('Smart shuffle starts fresh'); }); break;
+    case 'resetlearn': confirmSheet('Reset smart shuffle?', 'Clears skips, play counts and "not for me" picks.', 'Reset', () => { S.stats = {}; S.disliked = []; S.sug = {}; S.badArtists = []; S.mix = {}; save(); render(); toast('Smart shuffle starts fresh'); }); break;
     case 'backup': {
       const txt = JSON.stringify(Object.assign({}, S, { session: null, syncCfg: null, ytAuth: null, settings: Object.assign({}, S.settings, { apiKey: '', ytCid: undefined, ytSec: undefined }) }));
       if (A) { A.copy(txt); toast('Backup copied — paste it somewhere safe'); }
@@ -1883,19 +1949,15 @@ try { if (stamp()) saveNow(); else localStorage.setItem(KEY, JSON.stringify(S));
 setTimeout(() => syncNow(false), 1500);
 if (!S.updChecked || Date.now() - S.updChecked > 20 * 36e5) setTimeout(() => checkUpdate(false), 4000);
 
-// Picks saved before results were checked: forget them, and take them out of the queue and history.
+// Smart shuffle now uses YouTube Mixes: forget what the old title search found and its picks still in the queue.
 (() => {
-  const old = new Set(Object.values(S.kw || {}).filter(c => c.v !== 2).flatMap(c => c.ids || []));
-  if (!old.size) return;
-  for (const q in S.kw) if (S.kw[q].v !== 2) delete S.kw[q];
+  if (S.algo === 3) return;
+  S.algo = 3;
+  const old = new Set(Object.values(S.kw || {}).flatMap(c => c.ids || []));
+  delete S.kw;
   const own = new Set([...S.liked, ...S.playlists.flatMap(p => p.ids)]);
   const x = S.session;
-  if (x && x.list) {
-    const at = x.list[x.idx], keepIt = i => !(i.sug && old.has(i.id));
-    const before = x.list.slice(0, x.idx).filter(keepIt).length;
-    if (at && !keepIt(at)) x.pos = 0;
-    x.list = x.list.filter(keepIt); x.idx = Math.max(0, Math.min(before, x.list.length - 1));
-  }
+  if (x && x.list) x.list = x.list.filter((it, i) => i <= x.idx || !it.sug);
   S.history = S.history.filter(id => !old.has(id) || own.has(id));
   save();
 })();

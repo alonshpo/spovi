@@ -5,13 +5,11 @@ A Spotify-style music player for Android that streams songs from YouTube, with s
 ## What it does
 
 - **Stream from YouTube.** Search for any song (this needs a free YouTube key, see below), paste a YouTube link, or share a song to Spovi from the YouTube or YouTube Music app.
-- **Smart shuffle.** Tap the shuffle button twice, or use "Smart shuffle" on any playlist. It:
-  - mixes in new songs that fit, marked ✦. You can add them to the playlist or tap "Not for me".
-  - keeps the same artist from playing twice in a row
-  - plays songs you like more often, and pushes back songs you just heard
-  - learns from your skips: songs you keep skipping come up less, and stop being suggested
-- **Discover new artists.** Smart shuffle uses Deezer's free "similar artists" data to mix in songs by artists you haven't heard, tagged "New artist". You can set it to Familiar, Balanced or Adventurous in Settings. Tap "Not for me" on a new artist and they won't come up again.
-- **Saves your search quota.** Discovered songs are only looked up on YouTube right before they play. Discovery stops at 25 searches left each day, so you can still search, and then falls back to your library.
+- **Smart shuffle.** Tap the shuffle button twice, or use "Smart shuffle" on any playlist. It plays your songs in random order and mixes in new ones that fit, marked ✦.
+  - The new songs come from YouTube's Mixes: what people who play your songs also play. Songs that several of your songs lead to come first.
+  - It learns from what you skip and what you let play. You can add a pick to the playlist or tap "Not for me".
+  - Set it to Familiar, Balanced or Adventurous in Settings.
+- **Saves your search quota.** Mixes use no searches. If they aren't available, Spovi falls back to Deezer's free "similar artists" data and your own library.
 - **In-app updates.** Settings → App updates. This needs the GitHub repository to be public and a saved signing key: a `KEYSTORE_B64` repository secret holding the app's 64-character key, which matches `.github/groove-cert.pem`.
 - **Keep playing.** When the queue runs out, it carries on with similar songs. You can turn this off in Settings.
 - **Downloads.** Library → Downloads → Add files copies music files from your phone into Spovi so they play offline.
@@ -40,7 +38,7 @@ Open this folder in Android Studio, let it sync, and press Run.
 2. Go to https://console.cloud.google.com/apis/credentials → **Create credentials** → **API key**.
 3. In Spovi, open Settings and paste the key.
 
-The free quota allows about 100 searches a day. Smart shuffle saves its YouTube suggestions for 5 days, so it uses very little of that quota.
+The free quota allows about 100 searches a day. Smart shuffle doesn't use them.
 
 ## Windows app
 
