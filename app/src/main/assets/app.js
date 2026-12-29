@@ -802,7 +802,7 @@ async function ensurePicks() {
     return { start: Q.idx + 1 + last + 1, plain: ahead.slice(last + 1).filter(x => !x.sug && !x.q).length };
   };
   const before = tailInfo();
-  if (before.plain < every * 4) return; // still enough picks coming up
+  if (before.plain < Math.min(every * 4, every + 9)) return; // still enough picks coming up
   picking = true;
   try {
     const window = Q.list.slice(before.start, before.start + 30).filter(x => !x.sug).map(x => x.id);
@@ -1171,8 +1171,8 @@ const VIEWS = {
       ${sw('manualReplace', 'Manual mode', "When a song can't play here, show other versions so you choose a permanent replacement, instead of Spovi picking one.")}
       <div class="field"><label for="disc">Discover new artists</label>
       <select id="disc">${['Familiar — only artists I know', 'Balanced — some new artists', 'Adventurous — lots of new artists'].map((l, n) => `<option value="${n}"${(s.discovery ?? 1) === n ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
-      <div class="field"><label for="every">Smart shuffle adds a new pick</label>
-      <select id="every">${[2, 3, 4, 5].map(n => `<option value="${n}"${+s.smartEvery === n ? ' selected' : ''}>After every ${n} songs</option>`).join('')}</select></div>
+      <div class="field"><label for="every">How often smart shuffle adds a new song</label>
+      <select id="every">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20].map(n => `<option value="${n}"${+s.smartEvery === n ? ' selected' : ''}>${n === 1 ? 'After every song' : `After every ${n} songs`}</option>`).join('')}</select></div>
     </div>
     <div class="box"><h4>Smart shuffle learns from you</h4>
       <p>${Object.keys(S.stats).length} songs tracked · ${S.disliked.length} marked "not for me" · ${(S.badArtists || []).length} artists hidden.</p>
