@@ -416,8 +416,8 @@ function playAt(i, start = 0, auto = true, explicit = false) {
   if (auto) pushHistory(t.id);
   updateNow(); saveSession();
   if (auto) sendNowPlaying(true);
-  if (Q.idx >= Q.list.length - 2 && S.settings.autoplay && Q.shuffle === 'smart') topUp();
-  else if (Q.shuffle === 'smart') ensurePicks();
+  if (Q.idx >= Q.list.length - 2 && S.settings.autoplay && Q.shuffle === 'smart') setTimeout(topUp);
+  else if (Q.shuffle === 'smart') setTimeout(ensurePicks); // after refreshSmart, if this song change also starts one
 }
 function pushHistory(id) { S.history = [id, ...S.history.filter(x => x !== id)].slice(0, 200); save(); }
 function finishCurrent(reason) {
@@ -582,8 +582,8 @@ async function resolveLazy(t, explicit) {
 /* ================= YouTube Mixes: what people who play this song also play ================= */
 // Every song on YouTube has a "Mix", built from what other listeners play together with it. A second,
 // silent player opens the Mix list without playing it. That uses no searches; checking the
-// songs in it costs 1 of the 10,000 units a day. Each song's Mix is remembered for two weeks.
-const MIX_KEEP = 25, MIX_DAYS = 14;
+// songs in it costs 1 of the 10,000 units a day. Each song's Mix is remembered for a week.
+const MIX_KEEP = 30, MIX_DAYS = 7;
 let mixP = null, mixQ = Promise.resolve(), mixIdle = 0, mixFails = 0, mixRest = 0;
 function closeMixPlayer() { const old = mixP; mixP = null; old && old.then(p => p.destroy()).catch(() => {}).finally(() => $('#mixbox')?.remove()); }
 function openMixPlayer() {
@@ -642,19 +642,30 @@ function mixFor(vid) {
   mixQ = job.catch(() => {});
   return job;
 }
+// Remembers which songs smart shuffle already offered (played or not), so it comes up with others next time.
+const REST_DAYS = 14;
+function offered(ids) {
+  const o = S.offered || (S.offered = {}), now = Date.now();
+  for (const id of ids) { const c = o[id]; o[id] = [now, (c && now - c[0] < REST_DAYS * DAY ? c[1] : 0) + 1]; }
+  for (const id in o) if (now - o[id][0] > REST_DAYS * DAY) delete o[id];
+  save();
+}
 // Picks for a set of songs: read the Mixes of several of them and prefer songs that are high up in a Mix,
 // that more than one of your songs leads to, and whose artists you usually let play.
 async function mixPicks(ctxIds, want, exclude) {
   if (!S.settings.apiKey) return [];
   knownCache = null;
-  const seeds = shuffleArr(uniq(ctxIds).map(T).filter(t => t && t.kind === 'yt' && t.vid)).slice(0, 6);
-  seeds.sort((a, b) => !!mixCached(b.vid) - !!mixCached(a.vid));
+  // First Mixes it hasn't read yet, then the ones it used longest ago, so every shuffle starts somewhere else.
+  const songs = shuffleArr(uniq(ctxIds).map(T).filter(t => t && t.kind === 'yt' && t.vid));
+  const unread = songs.filter(t => !mixCached(t.vid)).slice(0, 6);
+  const read = songs.filter(t => mixCached(t.vid)).sort((a, b) => (S.mix[a.vid].u || 0) - (S.mix[b.vid].u || 0));
   const mixes = [], t0 = Date.now();
-  for (const t of seeds) {
-    if (mixes.length >= 2 && !mixCached(t.vid) && Date.now() - t0 > 9000) break; // enough to start with; more next time
-    const c = await mixFor(t.vid);
-    if (c.length) mixes.push(c);
+  const use = async t => { const c = await mixFor(t.vid); if (c.length) { mixes.push(c); if (S.mix[t.vid]) S.mix[t.vid].u = Date.now(); } };
+  for (const t of unread) {
+    if (Date.now() - t0 > 8000 && mixes.length + read.length >= 2) break; // enough to start with; more next time
+    await use(t);
   }
+  for (const t of read) { if (mixes.length >= 6) break; await use(t); }
   if (!mixes.length) return [];
   const own = new Set([...S.liked, ...S.playlists.flatMap(p => p.ids)]);
   const used = new Set([...ctxIds, ...exclude]);
@@ -668,12 +679,14 @@ async function mixPicks(ctxIds, want, exclude) {
     const id = 'yt:' + vid, a = norm(artist), st = S.stats[id];
     if (usedVids.has(vid) || titles.has(norm(title)) || bad.has(id) || badArt.has(a)) return;
     if (st && ((st.s || 0) >= 2 || (!own.has(id) && Date.now() - (st.t || 0) < 3 * DAY))) return; // skipped before, or heard in the last days
+    const o = (S.offered || {})[id], days = st && !own.has(id) ? (Date.now() - (st.t || 0)) / DAY : 99;
+    const rested = (o && Date.now() - o[0] < REST_DAYS * DAY ? 0.15 ** Math.min(o[1], 4) : 1) * (days < REST_DAYS ? 0.1 : 1) * (own.has(id) && disc !== 0 ? 0.25 : 1);
     if (disc === 0 && !known.has(a)) return;
-    const c = cand[vid] || (cand[vid] = { vid, title, artist, raw, dur, a, from, s: 0, n: 0 });
-    c.s += 1 / (r + 8); c.n++;
+    const c = cand[vid] || (cand[vid] = { vid, title, artist, raw, dur, a, from, rested, s: 0, n: 0 });
+    c.s += 1 / (r + 12); c.n++;
   }));
   const ranked = Object.values(cand).map(c => {
-    c.s *= 1.3 ** (c.n - 1) * Math.max(0.3, Math.min(1.8, 1 + 0.15 * (taste[c.a] || 0))) * (disc === 2 && !known.has(c.a) ? 1.6 : 1) * (0.75 + Math.random() * 0.5);
+    c.s *= 1.3 ** (c.n - 1) * Math.max(0.3, Math.min(1.3, 1 + 0.1 * (taste[c.a] || 0))) * c.rested * (disc === 2 && !known.has(c.a) ? 1.6 : 1) * (0.4 + Math.random() * 1.2);
     return c;
   }).sort((x, y) => y.s - x.s);
   // keep it varied: not too many from one artist or one Mix, and no two versions of the same song
@@ -767,8 +780,11 @@ async function classicPicks(ctxIds, want, exclude = []) {
   return out;
 }
 let smartTok = 0;
+// While a fresh set of picks is being made, nothing else may add picks: they'd be swapped out again moments later.
+let refreshing = false;
 async function refreshSmart() {
   const tok = ++smartTok;
+  refreshing = Q.shuffle === 'smart' && !!Q.orig.length;
   // strip old picks from what's coming up
   const head = Q.list.slice(0, Q.idx + 1);
   let rest = Q.list.slice(Q.idx + 1).filter(x => !x.sug);
@@ -777,8 +793,11 @@ async function refreshSmart() {
   const every = +S.settings.smartEvery || 3;
   // first batch: picks for the next ~45 songs; ensurePicks() keeps adding more as you listen
   const need = Math.min(15, Math.ceil(rest.length / every) + 1);
-  const picks = await suggestionsFor(rest.slice(0, 45).map(x => x.id), need, Q.orig);
-  if (tok !== smartTok || Q.shuffle !== 'smart') return;
+  let picks = [];
+  try { picks = await suggestionsFor(rest.slice(0, 45).map(x => x.id), need, Q.orig); } catch (e) {}
+  if (tok !== smartTok) return; // a newer refresh took over
+  refreshing = false;
+  if (Q.shuffle !== 'smart') return;
   const h2 = Q.list.slice(0, Q.idx + 1);
   rest = Q.list.slice(Q.idx + 1).filter(x => !x.sug);
   const out = []; let n = 0, k = 0;
@@ -787,14 +806,15 @@ async function refreshSmart() {
     if (!x.q && ++n % every === 0 && k < picks.length) { keep(picks[k]); out.push({ id: picks[k++], sug: true, u: uid() }); }
   }
   Q.list = h2.concat(out);
+  offered(picks.slice(0, k));
   saveSession(); renderQueue();
-  ensurePicks();
+  if (Q.idx >= Q.list.length - 2 && S.settings.autoplay) topUp(); else ensurePicks();
 }
 // Keeps smart shuffle going: when the picks coming up run low, find more based on the
 // songs that are about to play, never repeating a pick from this session.
 let picking = false;
 async function ensurePicks() {
-  if (Q.shuffle !== 'smart' || picking || !Q.orig.length) return;
+  if (Q.shuffle !== 'smart' || refreshing || picking || !Q.orig.length) return;
   const every = +S.settings.smartEvery || 3;
   const tailInfo = () => {
     const ahead = Q.list.slice(Q.idx + 1);
@@ -804,11 +824,12 @@ async function ensurePicks() {
   const before = tailInfo();
   if (before.plain < Math.min(every * 4, every + 9)) return; // still enough picks coming up
   picking = true;
+  const tok = smartTok;
   try {
     const window = Q.list.slice(before.start, before.start + 30).filter(x => !x.sug).map(x => x.id);
     const used = Q.list.filter(x => x.sug).map(x => x.id);
     const picks = await suggestionsFor(window, Math.min(15, Math.ceil(before.plain / every)), [...Q.orig, ...used]);
-    if (!picks.length || Q.shuffle !== 'smart') return;
+    if (!picks.length || Q.shuffle !== 'smart' || tok !== smartTok) return; // another playlist or a new set meanwhile
     const { start } = tailInfo();
     const head = Q.list.slice(0, start), out = [];
     let n = 0, k = 0;
@@ -817,20 +838,23 @@ async function ensurePicks() {
       if (!x.sug && !x.q && ++n % every === 0 && k < picks.length) { keep(picks[k]); out.push({ id: picks[k++], sug: true, u: uid() }); }
     }
     Q.list = head.concat(out);
+    offered(picks.slice(0, k));
     saveSession(); renderQueue(true);
-  } catch (e) {} finally { picking = false; }
+  } catch (e) {} finally { picking = false; if (tok !== smartTok) setTimeout(ensurePicks); }
 }
 async function moreLikeThis(n) {
+  const tok = smartTok;
   const yours = Q.list.filter(x => !x.sug); // follow your own songs, not earlier picks, so it doesn't drift away
   const seed = uniq((yours.length ? yours : Q.list).slice(-25).map(x => x.id));
   const ids = await suggestionsFor(seed.length ? seed : S.history.slice(0, 25), n, Q.list.map(x => x.id));
-  if (!ids.length) return false;
+  if (!ids.length || tok !== smartTok) return false;
+  offered(ids);
   ids.forEach(id => { keep(id); Q.list.push({ id, sug: true, u: uid() }); });
   saveSession(); renderQueue();
   return true;
 }
 let toppingUp = false;
-async function topUp() { if (toppingUp) return; toppingUp = true; try { await moreLikeThis(8); } finally { toppingUp = false; } }
+async function topUp() { if (toppingUp || refreshing) return; toppingUp = true; try { await moreLikeThis(8); } finally { toppingUp = false; } }
 function smartMix() {
   const ids = uniq([...S.liked, ...S.history.slice(0, 60), ...S.playlists.flatMap(p => p.ids)]).filter(id => T(id) && !S.disliked.includes(id));
   if (!ids.length) { toast('Like or play a few songs first'); go({ name: 'search' }); return; }
@@ -1742,7 +1766,7 @@ document.addEventListener('click', e => {
       render(); break;
     }
     case 'testkey': ytSearch('music', 1).then(() => toast('Your key works')).catch(er => toast(er.message === 'nokey' ? 'Add a key first' : 'Key problem: ' + er.message)); break;
-    case 'resetlearn': confirmSheet('Reset smart shuffle?', 'Clears skips, play counts and "not for me" picks.', 'Reset', () => { S.stats = {}; S.disliked = []; S.sug = {}; S.badArtists = []; S.mix = {}; save(); render(); toast('Smart shuffle starts fresh'); }); break;
+    case 'resetlearn': confirmSheet('Reset smart shuffle?', 'Clears skips, play counts and "not for me" picks.', 'Reset', () => { S.stats = {}; S.disliked = []; S.sug = {}; S.badArtists = []; S.mix = {}; S.offered = {}; save(); render(); toast('Smart shuffle starts fresh'); }); break;
     case 'backup': {
       const txt = JSON.stringify(Object.assign({}, S, { session: null, syncCfg: null, ytAuth: null, settings: Object.assign({}, S.settings, { apiKey: '', ytCid: undefined, ytSec: undefined }) }));
       if (A) { A.copy(txt); toast('Backup copied — paste it somewhere safe'); }
