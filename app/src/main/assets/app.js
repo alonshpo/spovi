@@ -29,6 +29,8 @@ const P = {
   search:'M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z',
   library:'M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9H9V9h10v2zm-4 4H9v-2h6v2zm4-8H9V5h10v2z',
   gear:'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z',
+  chev:'M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z',
+  sync:'M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z',
   down:'M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z',
   back:'M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z',
   sparkle:'M12 2l2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4z',
@@ -951,17 +953,44 @@ function deleteFile(id) {
 
 /* ================= app updates ================= */
 const upd = { checking: false, info: null, pct: -1, err: '' };
+// Looks for a new version by itself: at start, every 10 minutes, and when you come back to the app.
+const UPD_EVERY = 10 * 6e4;
+let updAt = 0;
+const autoCheckUpdate = () => { if (Date.now() - updAt > UPD_EVERY - 5000) checkUpdate(false); };
 function checkUpdate(manual) {
-  if (!A || !A.checkUpdate) { if (manual) toast('Updates work in the Android app'); return; }
-  upd.checking = true; upd.err = ''; upd.manual = manual;
-  if (view.name === 'settings') render();
+  if (!A || !A.checkUpdate) { if (manual) toast('Updates work in the Spovi app'); return; }
+  if (upd.pct >= 0) return; // already downloading one
+  updAt = Date.now();
+  upd.checking = true; upd.manual = manual;
+  if (manual) { upd.err = ''; refreshUpdUI(); }
   A.checkUpdate();
 }
+// The settings menu: [page, icon, name]
+const SETTINGS_MENU = [
+  [['playback', 'play', 'Playback'], ['smart', 'sparkle', 'Smart shuffle'], ['background', 'note', 'Background play']],
+  [['key', 'search', 'YouTube search key'], ['account', 'person', 'YouTube account'], ['sync', 'sync', 'Sync between devices']],
+  [['updates', 'dl', 'App updates'], ['backup', 'upload', 'Backup']]
+];
+// The short status at the right of each row
+function settingState(id) {
+  const s = S.settings;
+  switch (id) {
+    case 'smart': return s.smartEvery == 1 ? 'Every song' : `Every ${s.smartEvery || 3} songs`;
+    case 'background': return A.batteryFree() ? 'Allowed' : 'Needs permission';
+    case 'key': return s.apiKey ? 'Added' : 'Not added';
+    case 'account': return ytOn() ? 'Connected' : 'Not connected';
+    case 'sync': return syncOn() ? 'On' : 'Off';
+    case 'updates': return upd.pct >= 0 ? upd.pct + '%' : updReady() ? `Build ${upd.info.latest} ready` : A?.appVersion ? 'Build ' + A.appVersion() : '';
+    default: return '';
+  }
+}
+function openSettings(sec) { stack.length = 0; stack.push({ name: 'settings' }); view = { name: 'settings', sec }; pageAnim = 'fade'; render(); scrollTo(0, 0); }
+const updReady = () => !!(upd.info && upd.info.available);
 function updateBox() {
   const cur = A?.appVersion ? A.appVersion() : 0;
   const i = upd.info;
   let line = `You have build ${cur || '—'}.`, btn = `<button class="btn ghost" data-act="checkupd">Check for updates</button>`;
-  if (upd.checking) { line += ' Checking…'; btn = ''; }
+  if (upd.checking && upd.manual) { line += ' Checking…'; btn = ''; }
   else if (upd.pct >= 0) { line = `Downloading build ${i?.latest}… ${upd.pct}%`; btn = ''; }
   else if (i && !i.ok) line += " Couldn't reach the updates page. It only works if the spovi repository on GitHub is public.";
   else if (i && i.available) { line = `Build ${i.latest} is ready (you have ${cur}).`; btn = `<button class="btn" data-act="installupd">Download and install</button>`; }
@@ -974,7 +1003,16 @@ function batteryBox() {
     ? '<p>Battery limits are off for Spovi, so your phone lets it keep playing.</p>'
     : '<p>Your phone may stop Spovi to save battery while the screen is off. Allow it to run without limits so music keeps going.</p><div class="btns"><button class="btn" data-act="battery">Allow</button></div>'}</div>`;
 }
-function refreshUpdUI() { const b = $('#updbox'); if (b) b.outerHTML = updateBox(); const h = $('#updbanner'); if (h) h.hidden = !(upd.info && upd.info.available); }
+function refreshUpdUI() {
+  const b = $('#updbox'); if (b) b.outerHTML = updateBox();
+  const st = $('#st-updates'); if (st) st.textContent = settingState('updates');
+  // the small arrow next to Settings: press it to install
+  const a = $('#navUpd'), busy = upd.pct >= 0;
+  a.hidden = !busy && !updReady();
+  a.classList.toggle('busy', busy);
+  a.innerHTML = `<i>${busy ? Math.min(99, upd.pct) + '%' : ic('dl', 16)}</i>`;
+  a.setAttribute('aria-label', busy ? 'Downloading update' : 'Install update'); a.title = busy ? 'Downloading update' : `Install build ${upd.info?.latest || ''}`;
+}
 
 /* ================= sync between devices (your own server) ================= */
 // Likes, playlists, "not for me" picks and settings are synced. Each change gets a timestamp
@@ -1138,9 +1176,8 @@ const VIEWS = {
     const recent = S.history.slice(0, 15).map(T).filter(Boolean);
     const newbie = !S.liked.length && !recent.length && !files().length;
     return `<header class="top"><h1 class="grow">${greet}</h1><button class="ib" data-act="tab" data-v="settings" aria-label="Settings">${ic('gear')}</button></header>
-    <div class="box" id="updbanner"${upd.info && upd.info.available ? '' : ' hidden'}><h4>A new version of Spovi is ready</h4><div class="btns"><button class="btn" data-act="installupd">Update now</button></div></div>
     ${newbie ? `<div class="box"><h4>Let's get some music in</h4>
-      <ol><li>Add your free YouTube key in <a href="#" data-act="tab" data-v="settings">Settings</a> to search any song.</li>
+      <ol><li>Add your free YouTube key in <a href="#" data-act="setpage" data-s="key">Settings</a> to search any song.</li>
       <li>Or share a song from the YouTube app to Spovi, or paste a link in Search.</li>
       <li>Got music files? Add them under Library → Downloads to play offline.</li></ol></div>` : ''}
     <div class="tiles">
@@ -1194,20 +1231,36 @@ const VIEWS = {
     ${ids.length > 1 ? `<div class="lsearch">${ic('search', 18)}<input id="lfilter" type="search" placeholder="Search in ${esc(info.name)}" value="${esc(v.q || '')}" autocomplete="off" enterkeyhint="search"></div>` : ''}
     ${ids.length ? `<div class="list" id="tlist">${ids.map((id, i) => row(T(id), v.key, i)).join('')}</div><div class="empty" id="nomatch" hidden>No songs match.</div>` : empty}`;
   },
-  settings() {
+  settings(v) {
     const s = S.settings;
     const sw = (k, title, sub) => `<button class="sw" data-act="setbool" data-k="${k}"><span class="rt"><b>${title}</b><small>${sub}</small></span><i class="tog${s[k] ? ' on' : ''}"></i></button>`;
-    return `<header class="top"><h1>Settings</h1></header>
-    <div class="box"><h4>YouTube search key</h4>
-      <p>Search uses YouTube's official API. The key is free:</p>
-      <ol><li>Open <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" data-act="ext">Google Cloud → YouTube Data API v3</a> and sign in.</li>
+    const pages = {
+      playback: () => `<div class="box">
+      ${sw('adblock', 'Block ads', 'Blocks known ad and tracking servers, like a browser blocker. Catches many YouTube ads, not all.')}
+      ${sw('autoplay', 'Keep playing', 'When your queue ends, carry on with songs that fit.')}
+      ${sw('pauseOnOutput', 'Pause when headphones change', 'Pause when Bluetooth or wired headphones connect or disconnect, so music never suddenly plays out loud.')}
+      ${sw('manualReplace', 'Manual mode', "When a song can't play here, show other versions so you choose a permanent replacement, instead of Spovi picking one.")}</div>`,
+      smart: () => `<div class="box">
+      <div class="field" style="margin-top:0"><label for="disc">Discover new artists</label>
+      <select id="disc">${['Familiar — only artists I know', 'Balanced — some new artists', 'Adventurous — lots of new artists'].map((l, n) => `<option value="${n}"${(s.discovery ?? 1) === n ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="field"><label for="every">How often smart shuffle adds a new song</label>
+      <select id="every">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20].map(n => `<option value="${n}"${+s.smartEvery === n ? ' selected' : ''}>${n === 1 ? 'After every song' : `After every ${n} songs`}</option>`).join('')}</select></div>
+    </div>
+    <div class="box"><h4>Smart shuffle learns from you</h4>
+      <p>${Object.keys(S.stats).length} songs tracked · ${S.disliked.length} marked "not for me" · ${(S.badArtists || []).length} artists hidden.</p>
+      <p>YouTube searches left today: <b>${searchesLeft()} of 100</b>. Smart shuffle finds songs through YouTube Mixes, which don't use searches. Resets at 10:00 Israel time.</p>
+      <p>Mixes: ${!S.mixStat ? 'not used yet on this device.' : S.mixStat.ok ? '<b>working</b>. Last read ' + new Date(S.mixStat.ts).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + '.' : `<b>not working</b> (${esc(S.mixStat.err || 'unknown')}), so picks come from similar artists and your library.`}</p>
+      <div class="btns"><button class="btn ghost" data-act="mixtest">Test a Mix</button><button class="btn ghost" data-act="resetlearn">Reset what it learned</button></div></div>`,
+      key: () => `<div class="box">
+      <p>Search uses YouTube's official API. The key is free.</p>
+      <details${s.apiKey ? '' : ' open'}><summary>How to get a key</summary><ol><li>Open <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" data-act="ext">Google Cloud → YouTube Data API v3</a> and sign in.</li>
       <li>Create a project if asked, then tap <b>Enable</b>.</li>
       <li>Go to <a href="https://console.cloud.google.com/apis/credentials" data-act="ext">Credentials</a> → <b>Create credentials</b> → <b>API key</b>.</li>
-      <li>Copy it and paste it below. You get roughly 100 searches a day for free.</li></ol>
+      <li>Copy it and paste it below. You get roughly 100 searches a day for free.</li></ol></details>
       <form id="keyf" class="field"><label for="apikey">Your key</label><input id="apikey" value="${esc(s.apiKey)}" placeholder="AIza…" autocomplete="off" spellcheck="false">
       <div class="btns"><button class="btn">Save key</button>${s.apiKey ? '<button type="button" class="btn ghost" data-act="testkey">Test it</button>' : ''}</div></form>
-    </div>
-    <div class="box" id="ytbox"><h4>YouTube account</h4>
+    </div>`,
+      account: () => `<div class="box" id="ytbox">
       ${ytOn() ? `<p>Connected on this device. In a playlist copied from YouTube, use ⋮ → <b>Sync to YouTube</b>.</p><div class="btns"><button class="btn ghost" data-act="ytoff">Disconnect</button></div>` : `
       <p>Only needed for <b>Sync to YouTube</b>, which changes your playlists there. ${s.ytCid ? 'Your Google client is saved, so just connect.' : 'One-time setup, in the same Google Cloud project as your key:'}</p>
       ${s.ytCid ? '' : `<ol><li>Open <a href="https://console.cloud.google.com/auth/overview" data-act="ext">Google Auth Platform</a> → <b>Get started</b>. Name it Spovi, choose <b>External</b>, and finish.</li>
@@ -1217,34 +1270,24 @@ const VIEWS = {
       <form id="ytf" class="field"><label for="ytCid">Client ID</label><input id="ytCid" value="${esc(s.ytCid || '')}" placeholder="…apps.googleusercontent.com" autocomplete="off" spellcheck="false">
       <label for="ytSec">Client secret</label><input id="ytSec" type="password" value="${esc(s.ytSec || '')}" autocomplete="off" spellcheck="false">
       <div class="btns"><button class="btn">Connect YouTube</button></div></form>`}
-    </div>
-    <div class="box"><h4>Playback</h4>
-      ${sw('adblock', 'Block ads', 'Blocks known ad and tracking servers, like a browser blocker. Catches many YouTube ads, not all.')}
-      ${sw('autoplay', 'Keep playing', 'When your queue ends, carry on with songs that fit.')}
-      ${sw('pauseOnOutput', 'Pause when headphones change', 'Pause when Bluetooth or wired headphones connect or disconnect, so music never suddenly plays out loud.')}
-      ${sw('manualReplace', 'Manual mode', "When a song can't play here, show other versions so you choose a permanent replacement, instead of Spovi picking one.")}
-      <div class="field"><label for="disc">Discover new artists</label>
-      <select id="disc">${['Familiar — only artists I know', 'Balanced — some new artists', 'Adventurous — lots of new artists'].map((l, n) => `<option value="${n}"${(s.discovery ?? 1) === n ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
-      <div class="field"><label for="every">How often smart shuffle adds a new song</label>
-      <select id="every">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20].map(n => `<option value="${n}"${+s.smartEvery === n ? ' selected' : ''}>${n === 1 ? 'After every song' : `After every ${n} songs`}</option>`).join('')}</select></div>
-    </div>
-    <div class="box"><h4>Smart shuffle learns from you</h4>
-      <p>${Object.keys(S.stats).length} songs tracked · ${S.disliked.length} marked "not for me" · ${(S.badArtists || []).length} artists hidden.</p>
-      <p>YouTube searches left today: <b>${searchesLeft()} of 100</b>. Smart shuffle finds songs through YouTube Mixes, which don't use searches. Resets at 10:00 Israel time.</p>
-      <p>Mixes: ${!S.mixStat ? 'not used yet on this device.' : S.mixStat.ok ? '<b>working</b>. Last read ' + new Date(S.mixStat.ts).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + '.' : `<b>not working</b> (${esc(S.mixStat.err || 'unknown')}), so picks come from similar artists and your library.`}</p>
-      <div class="btns"><button class="btn ghost" data-act="mixtest">Test a Mix</button><button class="btn ghost" data-act="resetlearn">Reset what it learned</button></div></div>
-    ${batteryBox()}
-    ${updateBox()}
-    <div class="box"><h4>Sync between devices</h4>
+    </div>`,
+      sync: () => `<div class="box">
       <p>Keeps your likes, playlists and settings the same on your phone and computer, through your own sync server. Downloads stay on the device that has the files.</p>
       <form id="syncf" class="field">
         <label for="syncUrl">Server address</label><input id="syncUrl" value="${esc(S.syncCfg?.url || '')}" placeholder="https://1-2-3-4.sslip.io" autocomplete="off" spellcheck="false" inputmode="url">
         <label for="syncCode">Sync code</label><input id="syncCode" value="${esc(S.syncCfg?.code || '')}" autocomplete="off" spellcheck="false">
         <div class="btns"><button class="btn">${syncOn() ? 'Save' : 'Turn on sync'}</button>${syncOn() ? '<button type="button" class="btn ghost" data-act="syncnow">Sync now</button><button type="button" class="btn ghost" data-act="syncoff">Turn off</button>' : ''}</div>
       </form>
-      <p id="syncst" style="margin-top:10px">${syncStatus()}</p></div>
-    <div class="box"><h4>Backup</h4><p>Copies your likes, playlists and settings as text. Music files aren't included.</p>
-      <div class="btns"><button class="btn ghost" data-act="backup">Copy backup</button><button class="btn ghost" data-act="restore">Restore backup</button></div></div>
+      <p id="syncst" style="margin-top:10px">${syncStatus()}</p></div>`,
+      background: () => batteryBox(),
+      updates: () => updateBox(),
+      backup: () => `<div class="box"><p>Copies your likes, playlists and settings as text. Music files aren't included.</p>
+      <div class="btns"><button class="btn ghost" data-act="backup">Copy backup</button><button class="btn ghost" data-act="restore">Restore backup</button></div></div>`
+    };
+    const names = Object.fromEntries(SETTINGS_MENU.flat().map(([id, , title]) => [id, title]));
+    if (v && pages[v.sec]) return `<header class="top"><button class="ib" data-act="back" aria-label="Back">${ic('back')}</button><h1>${names[v.sec]}</h1></header>${pages[v.sec]()}`;
+    return `<header class="top"><h1>Settings</h1></header>
+    ${SETTINGS_MENU.map(g => { const rows = g.filter(([id]) => id !== 'background' || (A && A.batteryFree)); return rows.length ? `<div class="setl">${rows.map(([id, icon, title]) => `<button class="setr" data-act="setpage" data-s="${id}">${ic(icon, 22)}<span>${title}</span><small id="st-${id}">${esc(settingState(id))}</small>${ic('chev', 20)}</button>`).join('')}</div>` : ''; }).join('')}
     <p class="empty" style="font-size:13px">Spovi plays YouTube through YouTube's official player.</p>`;
   }
 };
@@ -1587,7 +1630,7 @@ function ytError(m, what) {
 let importing = false;
 async function importPlaylist(listId) {
   if (importing) return;
-  if (!S.settings.apiKey && !ytOn()) { toast('Add your YouTube key in Settings first'); tab('settings'); return; }
+  if (!S.settings.apiKey && !ytOn()) { toast('Add your YouTube key first'); openSettings('key'); return; }
   if (/^(RD|LL|WL|LM|UL)/.test(listId)) {
     toast("YouTube mixes and Liked videos can't be copied. Save them into a normal playlist on YouTube first."); return;
   }
@@ -1643,7 +1686,7 @@ async function importPlaylist(listId) {
 async function syncToYoutube(plId) {
   const pl = () => S.playlists.find(p => p.id === plId);
   if (importing || !pl()) return;
-  if (!ytOn()) { toast('Connect your YouTube account first'); tab('settings'); setTimeout(() => $('#ytbox')?.scrollIntoView({ block: 'start' }), 60); return; }
+  if (!ytOn()) { toast('Connect your YouTube account first'); openSettings('account'); return; }
   importing = true;
   toast('Comparing with YouTube…');
   try {
@@ -1787,11 +1830,12 @@ document.addEventListener('click', e => {
     case 'replskip': { const t = replFor; closeSheet(); replFor = null; if (replWhy && cur === t) next(false, true); break; }
     case 'syncnow': syncNow(true); break;
     case 'battery': A.askBattery(); break;
+    case 'setpage': go({ name: 'settings', sec: d.s }); break;
     case 'mixtest': testMix(); break;
     case 'ytcancel': ytConnN++; closeSheet(); break;
     case 'ytoff': ytConnN++; S.ytAuth = null; saveNow(); render(); toast('YouTube disconnected on this device'); break;
     case 'syncoff': S.syncCfg = null; saveNow(); render(); toast('Sync turned off on this device'); break;
-    case 'installupd': if (A && A.installUpdate) { upd.err = ''; upd.pct = 0; if (view.name !== 'settings') tab('settings'); else refreshUpdUI(); A.installUpdate(); } break;
+    case 'installupd': if (A && A.installUpdate && upd.pct < 0) { upd.err = ''; upd.pct = 0; refreshUpdUI(); toast(`Downloading build ${upd.info?.latest || ''}…`); A.installUpdate(); } break;
     case 'ext': A ? A.openUrl(el.href) : open(el.href); break;
     case 'setbool': {
       S.settings[d.k] = !S.settings[d.k]; save();
@@ -1959,7 +2003,7 @@ window.app = {
   shared: handleShared,
   readMix, // used by the release check
   // back in front: correct the lock-screen timer, and the battery setting may have changed
-  resumed() { if (cur && (playing || wantPlay)) sendNowPlaying(!playing); if (view.name === 'settings') { const b = $('#batbox'); if (b) b.outerHTML = batteryBox(); } },
+  resumed() { autoCheckUpdate(); const sb = $('#st-background'); if (sb) sb.textContent = settingState('background'); if (cur && (playing || wantPlay)) sendNowPlaying(!playing); if (view.name === 'settings') { const b = $('#batbox'); if (b) b.outerHTML = batteryBox(); } },
   // headphones / Bluetooth connected or disconnected
   outputChanged(connected) {
     if (S.settings.pauseOnOutput === false || !cur || !(playing || wantPlay)) return;
@@ -1967,9 +2011,10 @@ window.app = {
     toast(connected ? 'Paused — headphones connected' : 'Paused — headphones disconnected');
   },
   updateInfo(i) {
-    upd.checking = false; upd.info = i; S.updChecked = Date.now(); save();
+    upd.checking = false;
+    if (i.ok || upd.manual || !upd.info) upd.info = i.ok || !updReady() ? i : upd.info; // offline for a moment: keep what we know
     if (upd.manual && i.ok && !i.available) toast("You're on the newest version");
-    if (!upd.manual && i.available) toast('A Spovi update is ready — see Home');
+    if (!upd.manual && i.available && S.updTold !== i.latest) { S.updTold = i.latest; save(); toast('A Spovi update is ready. Press the arrow next to Settings to install it.'); }
     refreshUpdUI();
   },
   updateProgress(p) { upd.pct = p; refreshUpdUI(); if (p >= 100) setTimeout(() => { upd.pct = -1; refreshUpdUI(); }, 1500); },
@@ -1979,7 +2024,7 @@ window.app = {
 
 /* ================= boot ================= */
 $('#nav').innerHTML = [['home', 'home', 'Home'], ['search', 'search', 'Search'], ['library', 'library', 'Library'], ['settings', 'gear', 'Settings']]
-  .map(([v, i, l]) => `<button data-act="tab" data-v="${v}">${ic(i)}<span>${l}</span></button>`).join('');
+  .map(([v, i, l]) => `<button data-act="tab" data-v="${v}">${ic(i)}<span>${l}</span></button>`).join('') + '<button id="navUpd" data-act="installupd" hidden></button>';
 $('#pClose').innerHTML = ic('down', 30); $('#pMore').innerHTML = ic('more');
 $('#bPrev').innerHTML = ic('prev'); $('#bNext').innerHTML = ic('next');
 $('#miniLike').innerHTML = ic('heartO'); setPlaying(false, true);
@@ -2005,7 +2050,9 @@ if ((!A || A.platform === 'desktop') && navigator.mediaDevices && navigator.medi
 pruneDz();
 try { if (stamp()) saveNow(); else localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
 setTimeout(() => syncNow(false), 1500);
-if (!S.updChecked || Date.now() - S.updChecked > 20 * 36e5) setTimeout(() => checkUpdate(false), 4000);
+setTimeout(() => checkUpdate(false), 4000);
+setInterval(autoCheckUpdate, UPD_EVERY);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) autoCheckUpdate(); });
 
 // Smart shuffle now uses YouTube Mixes: forget what the old title search found and its picks still in the queue.
 (() => {

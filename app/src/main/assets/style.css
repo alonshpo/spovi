@@ -284,3 +284,19 @@ button:active:not(:disabled){transform:scale(.93)}
 .ycode{margin:10px 20px 16px;padding:16px;text-align:center;font-size:28px;font-weight:800;letter-spacing:.12em;background:var(--s2);border-radius:12px;user-select:all}
 .panel>.row2{margin:0 20px}
 .mixbox{position:fixed;left:-400px;top:0;width:200px;height:200px;opacity:0;pointer-events:none}
+
+/* settings menu */
+.setl{margin:12px 16px;background:var(--s1);border-radius:14px;overflow:hidden}
+.setr{display:flex;align-items:center;gap:14px;width:100%;padding:13px 10px 13px 16px;text-align:left;font-size:15px;font-weight:600}
+.setr+.setr{border-top:1px solid var(--s2)}
+.setr:hover{background:var(--s2)}
+.setr>svg{flex:none;color:var(--mut)}
+.setr span{flex:1;min-width:0}
+.setr small{color:var(--mut);font-size:13px;font-weight:400;white-space:nowrap}
+.setr small+svg{margin-left:-8px}
+.box details{margin-bottom:8px}
+.box summary{cursor:pointer;font-size:14px;font-weight:600;padding:4px 0}
+#nav #navUpd{position:absolute;top:0;right:calc(12.5% - 48px);width:40px;height:40px;align-items:center;justify-content:center}
+#nav #navUpd[hidden]{display:none}
+#navUpd i{display:grid;place-items:center;min-width:24px;height:24px;border-radius:12px;background:var(--acc);color:#fff;font:700 10px/1 inherit;font-style:normal}
+#navUpd.busy i{padding:0 5px;font-size:10px}

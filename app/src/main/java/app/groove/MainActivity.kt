@@ -316,7 +316,7 @@ class MainActivity : AppCompatActivity() {
         fun checkUpdate() {
             thread {
                 val r = try { Updater.latest() } catch (_: Exception) { null }
-                latestRelease = r
+                if (r != null) latestRelease = r
                 val info = JSONObject()
                     .put("ok", r != null)
                     .put("current", BuildConfig.VERSION_CODE)
@@ -328,7 +328,11 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun installUpdate() {
-            val r = latestRelease ?: return
+            val r = latestRelease
+            if (r == null) {
+                runOnUiThread { js("app.updateFailed('Check for updates again, then install')") }
+                return
+            }
             if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
                 runOnUiThread {
                     js("app.updateFailed('Allow Spovi to install apps, then come back and tap Install again')")

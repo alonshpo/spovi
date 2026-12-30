@@ -238,12 +238,14 @@ ipcMain.on('httpPost', async (e, id, url, form) => {
 /* ---------- updates from the GitHub Releases page ---------- */
 const buildOf = v => +String(v || '').split('.').pop() || 0;
 ipcMain.on('appVersion', e => { e.returnValue = buildOf(app.getVersion()); });
+let installing = false;
 if (autoUpdater) {
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.on('download-progress', p => js(`app.updateProgress(${Math.floor(p.percent || 0)})`));
   autoUpdater.on('update-downloaded', () => { js('app.updateProgress(100)'); setTimeout(() => autoUpdater.quitAndInstall(true, true), 1200); });
-  autoUpdater.on('error', err => js(`app.updateFailed(${JSON.stringify("Update didn't work: " + (err && err.message || 'unknown error').slice(0, 120))})`));
+  // only while installing: the check every 10 minutes must not complain when you're offline
+  autoUpdater.on('error', err => installing && (installing = false, js(`app.updateFailed(${JSON.stringify("Update didn't work: " + (err && err.message || 'unknown error').slice(0, 120))})`)));
 }
 ipcMain.on('checkUpdate', async () => {
   const current = buildOf(app.getVersion());
@@ -256,4 +258,4 @@ ipcMain.on('checkUpdate', async () => {
     js(`app.updateInfo(${JSON.stringify({ ok: false, current, latest: 0, available: false })})`);
   }
 });
-ipcMain.on('installUpdate', () => { if (autoUpdater) autoUpdater.downloadUpdate().catch(() => {}); });
+ipcMain.on('installUpdate', () => { if (autoUpdater) { installing = true; autoUpdater.downloadUpdate().catch(() => {}); } });
