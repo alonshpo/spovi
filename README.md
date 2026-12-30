@@ -57,6 +57,8 @@ The `server/` folder has a small sync server, about 50 MB of RAM, that runs on a
    ```
 3. It prints a **server address** and a **sync code**. Enter both in Spovi on each device: Settings → Sync between devices.
 
+With sync on, Spovi also shares the current song, position and queue every 10 seconds, so you can press play on your other device and carry on. You can turn this off under Settings → Sync between devices, and **Check it now** there shows whether your server supports it.
+
 Run the same command again to update the server. Your library and code are kept. The server stores everything in `/var/lib/groove` and keeps a daily backup there for 30 days.
 
 ## How it's built

@@ -300,3 +300,5 @@ button:active:not(:disabled){transform:scale(.93)}
 #nav #navUpd[hidden]{display:none}
 #navUpd i{display:grid;place-items:center;min-width:24px;height:24px;border-radius:12px;background:var(--acc);color:#fff;font:700 10px/1 inherit;font-style:normal}
 #navUpd.busy i{padding:0 5px;font-size:10px}
+.checks li{white-space:normal}
+.scmd{margin:0 20px 10px;padding:12px;background:var(--s2);border-radius:10px;font:13px/1.5 ui-monospace,Consolas,monospace;word-break:break-all;user-select:all}

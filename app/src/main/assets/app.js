@@ -59,7 +59,7 @@ const KEY = 'groove.v1';
 // Windows app: bring the library over once from its old local address
 try { const m = window.Android && window.Android.takeMigration && window.Android.takeMigration(); if (m && !localStorage.getItem(KEY)) localStorage.setItem(KEY, m); } catch (e) {}
 const defaults = () => ({ tracks: {}, liked: [], playlists: [], history: [], stats: {}, disliked: [], sug: {},
-  settings: { apiKey: '', adblock: true, smartEvery: 3, autoplay: true, discovery: 1, pauseOnOutput: true }, session: null, badArtists: [], dz: { a: {}, top: {}, rel: {} }, quota: null });
+  settings: { apiKey: '', adblock: true, smartEvery: 3, autoplay: true, discovery: 1, pauseOnOutput: true, playSync: true }, session: null, badArtists: [], dz: { a: {}, top: {}, rel: {} }, quota: null });
 const S = (() => {
   try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && d.tracks) { const s = Object.assign(defaults(), d); s.settings = Object.assign(defaults().settings, d.settings); return s; } } catch (e) {}
   return defaults();
@@ -191,18 +191,21 @@ function engineLoad(t, start = 0, auto = true) {
   }
 }
 const isYt = () => cur && cur.kind === 'yt';
-function engPlay() { if (!cur) return; wantPlay = true; watchReset(); if (isYt()) { ytReady ? yt.playVideo() : (pend && (pend.auto = true)); } else audio.play().catch(() => {}); }
+function engPlay() { if (!cur) return; if (park) { playAt(Q.idx, parkPos(), true); return; } wantPlay = true; watchReset(); if (isYt()) { ytReady ? yt.playVideo() : (pend && (pend.auto = true)); } else audio.play().catch(() => {}); }
 function engPause() { if (!cur) return; if (isYt()) { ytReady && yt.pauseVideo(); if (pend) pend.auto = false; } else audio.pause();
   const waiting = wantPlay && (!playing || stalled);
   wantPlay = false; stalled = false;
   if (waiting) setPlaying(false); // it was still loading, so the player may not report the pause itself
 }
-function engTime() { if (!cur) return 0; if (isYt()) return ytReady && yt.getCurrentTime ? (yt.getCurrentTime() || 0) : 0; return audio.currentTime || 0; }
-function engDur() { if (!cur) return 0; if (isYt()) return ytReady && yt.getDuration ? (yt.getDuration() || 0) : 0; return isFinite(audio.duration) ? audio.duration : 0; }
-function engSeek(s) { if (!cur) return; if (isYt()) { ytReady && yt.seekTo(s, true); } else audio.currentTime = s; }
+// Set when this device shows a queue taken over from another one: where to continue when you press play.
+let park = null;
+const parkPos = () => park.pos + (park.playing ? Math.min(15, (Date.now() - park.at) / 1000) : 0);
+function engTime() { if (!cur) return 0; if (park) return parkPos(); if (isYt()) return ytReady && yt.getCurrentTime ? (yt.getCurrentTime() || 0) : 0; return audio.currentTime || 0; }
+function engDur() { if (!cur) return 0; if (park) return park.dur || cur.dur || 0; if (isYt()) return ytReady && yt.getDuration ? (yt.getDuration() || 0) : 0; return isFinite(audio.duration) ? audio.duration : 0; }
+function engSeek(s) { if (!cur) return; if (park) { park = { pos: s, dur: park.dur, playing: false, at: Date.now() }; acted(); return; } if (isYt()) { ytReady && yt.seekTo(s, true); } else audio.currentTime = s; }
 
 function onYtState(e) {
-  if (!isYt()) return;
+  if (!isYt() || park) return;
   const s = e.data;
   if (s === 1) {
     errRun = 0; wantPlay = true; stalled = false; setPlaying(true);
@@ -289,7 +292,7 @@ async function chooseReplacement(t, why, q) {
     <div class="row2" style="padding:8px 20px 0;flex-wrap:wrap"><button class="btn ghost" data-act="replsearch">Search other words</button><button class="btn ghost" data-act="replskip">${why ? 'Skip this song' : 'Cancel'}</button></div>`, 'center');
 }
 async function onYtError(e) {
-  if (!isYt()) return;
+  if (!isYt() || park) return;
   const t = cur, code = e.data;
   if ([100, 101, 150].includes(code) && S.settings.manualReplace) {
     wantPlay = false; setPlaying(false, true);
@@ -341,6 +344,7 @@ function applyVolume() {
 }
 function setVolume(v) { S.settings.volume = Math.max(0, Math.min(100, Math.round(v))); muted = false; applyVolume(); save(); }
 function setPlaying(p, silent) {
+  if (p || playing) acted();
   playing = p;
   document.body.classList.toggle('playing', p);
   const icon = ic(p ? 'pause' : 'play');
@@ -393,6 +397,8 @@ function animateIn(dir) {
 function playAt(i, start = 0, auto = true, explicit = false) {
   const it = Q.list[i];
   if (!it) return;
+  park = null;
+  if (auto) acted();
   const t = keep(it.id);
   if (!t) { Q.list.splice(i, 1); return playAt(i, start, auto); }
   if (t.kind === 'yt' && !t.vid) {
@@ -468,7 +474,7 @@ function addToQueue(id, nextUp) {
   let pos = Q.idx + 1;
   if (!nextUp) while (Q.list[pos] && Q.list[pos].q) pos++;
   Q.list.splice(pos, 0, { id, q: true, u: uid() });
-  saveSession(); renderQueue();
+  acted(); saveSession(); renderQueue();
 }
 function cycleShuffle() {
   Q.shuffle = { off: 'on', on: 'smart', smart: 'off' }[Q.shuffle];
@@ -484,18 +490,18 @@ function cycleShuffle() {
     Q.list = head.concat(manual, order.map(id => ({ id, u: uid() })));
     Q.idx = 0;
   }
-  refreshSmart(); updateNow(); saveSession();
+  refreshSmart(); updateNow(); acted(); saveSession();
 }
 function cycleRepeat() {
   Q.repeat = { off: 'all', all: 'one', one: 'off' }[Q.repeat];
-  updateNow(); saveSession();
+  updateNow(); acted(); saveSession();
 }
 function removeFromQueue(u) {
   const i = Q.list.findIndex(x => x.u === u);
   if (i < 0) return;
   if (i === Q.idx) return;
   Q.list.splice(i, 1); if (i < Q.idx) Q.idx--;
-  saveSession(); renderQueue();
+  acted(); saveSession(); renderQueue();
 }
 function saveSession() {
   const from = Math.max(0, Q.idx - 50);
@@ -1121,6 +1127,154 @@ function ago(t) {
   const s = Math.round((Date.now() - t) / 1000);
   return s < 60 ? 'just now' : s < 3600 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + ' h ago' : new Date(t).toLocaleDateString();
 }
+/* ---------- continue on another device ---------- */
+// Every 10 seconds: tell the server what's playing here, and if nothing is, pick up what another device
+// played last. It's separate from the library sync, and any failure only means it tries again later.
+const DEV = (() => { try { let d = localStorage.getItem('groove.dev'); if (!d) { d = uid() + uid(); localStorage.setItem('groove.dev', d); } return d; } catch (e) { return uid() + uid(); } })();
+const DEV_NAME = !A ? 'Browser' : A.platform === 'desktop' ? 'PC' : 'Phone';
+const handOn = () => syncOn() && S.settings.playSync !== false;
+const hand = { busy: false, fails: 0, waitTill: 0, st: '', ok: 0, sent: '', q: '', touched: 0, from: '' };
+const cleanId = id => typeof id === 'string' && /^(yt|dz):[\w-]{1,40}$/.test(id);
+function hashOf(x) { let a = 5381, b = 52711; for (let i = 0; i < x.length; i++) { const c = x.charCodeAt(i); a = (a * 33) ^ c; b = (b * 31) ^ c; } return (a >>> 0).toString(36) + (b >>> 0).toString(36) + x.length.toString(36); }
+// Your own files exist only on this device, so they are left out.
+function myPlayState() {
+  if (!cur || !Q.list.length) return null;
+  const from = Math.max(0, Math.floor(Q.idx / 50) * 50 - 20); // moves rarely, so the queue isn't sent again for every song
+  const here = Q.list.slice(from, from + 350), list = here.filter(x => cleanId(x.id));
+  let i = Q.idx - from, moved = false;
+  while (i < here.length && !cleanId(here[i].id)) { i++; moved = true; }
+  if (i >= here.length) return null;
+  const tracks = {};
+  for (const x of list) { const t = T(x.id); if (t) tracks[x.id] = t; }
+  const queue = { list, orig: Q.orig.filter(cleanId).slice(0, 2000), tracks, ctx: Q.ctx || null, shuffle: Q.shuffle, repeat: Q.repeat };
+  return { q: hashOf(JSON.stringify([list, queue.orig, queue.ctx, queue.shuffle, queue.repeat])), queue, idx: list.indexOf(here[i]),
+    pos: moved ? 0 : Math.round(engTime() * 10) / 10, dur: moved ? 0 : Math.round(engDur()), playing: playing && !moved, age: playing ? 0 : Math.max(0, Date.now() - (S.nowAt || 0)) };
+}
+async function handCall(path, body) {
+  const c = S.syncCfg, ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const r = await fetch(c.url.replace(/\/+$/, '') + path, Object.assign({ signal: ctl.signal }, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + c.code }, body: JSON.stringify(body) } : {}));
+    if (r.status === 404) throw new Error('old');
+    if (r.status === 401) throw new Error('code');
+    if (!r.ok) throw new Error('server error ' + r.status);
+    return await r.json();
+  } finally { clearTimeout(t); }
+}
+async function handSend(mine) {
+  const base = { dev: DEV, name: DEV_NAME, have: hand.q };
+  if (!mine) return handCall('/now', base);
+  const { queue, ...small } = mine;
+  let r = await handCall('/now', Object.assign({ state: hand.sent === mine.q ? small : mine }, base));
+  if (r && r.need) r = await handCall('/now', Object.assign({ state: mine }, base));
+  hand.sent = mine.q;
+  return r;
+}
+async function handoff(force) {
+  if (!handOn() || hand.busy || (!force && Date.now() < hand.waitTill)) return;
+  if (document.hidden && !playing && !hand.dirty) return; // nothing to say and nobody looking
+  hand.busy = true;
+  const url = S.syncCfg.url;
+  try {
+    const wasDirty = hand.dirty; hand.dirty = false;
+    let r;
+    try { r = await handSend(S.nowMine ? myPlayState() : null); } catch (e) { hand.dirty = wasDirty; throw e; }
+    if (!handOn() || S.syncCfg.url !== url) return;
+    hand.fails = 0; hand.waitTill = 0; hand.st = 'ok'; hand.ok = Date.now();
+    if (r && r.other) takeOver(r.other);
+  } catch (e) {
+    hand.st = e.message === 'old' || e.message === 'code' ? e.message : 'down';
+    hand.fails++;
+    hand.waitTill = Date.now() + (hand.st === 'old' ? 10 * 6e4 : hand.fails > 3 ? 6e4 : 0);
+  } finally { hand.busy = false; refreshHandUI(); }
+}
+// Marks this device as the one you're using.
+function acted() { S.nowAt = Date.now(); S.nowMine = true; hand.dirty = true; }
+// Shows another device's queue here, ready to continue. Never while something plays here or you're using the player.
+function takeOver(o) {
+  const now = Date.now();
+  if (playing || wantPlay || (cur && !cur.vid && cur.kind === 'yt' && !park)) return;
+  if (now - hand.touched < 20000 || !$('#sheet').hidden) return;
+  if (!(o.age < now - (S.nowAt || 0) - (S.nowMine ? 300 : 1500))) return; // this device was used last
+  if (o.queue) {
+    const x = o.queue;
+    if (!Array.isArray(x.list)) return;
+    hand.q = o.q;
+    hand.queue = { list: x.list.filter(i => i && cleanId(i.id)).map(i => ({ id: i.id, u: String(i.u || uid()).replace(/\W/g, ''), ...(i.sug ? { sug: true, why: String(i.why || ''), seed: cleanId(i.seed) ? i.seed : '' } : {}), ...(i.q ? { q: true } : {}) })),
+      orig: (Array.isArray(x.orig) ? x.orig : []).filter(cleanId), tracks: x.tracks || {}, ctx: x.ctx && typeof x.ctx === 'object' ? x.ctx : null,
+      shuffle: ['off', 'on', 'smart'].includes(x.shuffle) ? x.shuffle : 'off', repeat: ['off', 'all', 'one'].includes(x.repeat) ? x.repeat : 'off' };
+  }
+  const q = hand.queue;
+  if (!q || hand.q !== o.q || !q.list[o.idx]) { hand.q = ''; return; }
+  for (const it of q.list) {
+    const t = q.tracks[it.id], mine = S.tracks[it.id];
+    if (t && t.id === it.id && ['yt', 'dz'].includes(t.kind) && typeof t.title === 'string' && (!mine || (!mine.vid && t.vid))) S.tracks[it.id] = t;
+  }
+  const id = q.list[o.idx].id;
+  if (!T(id)) return;
+  const before = cur && cur.id, sameQueue = hand.applied === o.q && Q.list === hand.list;
+  if (!sameQueue) {
+    smartTok++; refreshing = false; // picks being made for the old queue don't belong in this one
+    Q.list = q.list.filter(x => T(x.id)).map(x => ({ ...x })); Q.orig = q.orig.filter(T); Q.ctx = q.ctx; Q.shuffle = q.shuffle; Q.repeat = q.repeat;
+    hand.applied = o.q; hand.list = Q.list;
+  }
+  Q.idx = Q.list.findIndex(x => x.u === String(q.list[o.idx].u));
+  if (Q.idx < 0) Q.idx = Math.max(0, Q.list.findIndex(x => x.id === id));
+  resolveTok++;
+  cur = T(id); finished = true; listened = 0;
+  const live = o.playing && o.sent < 25000;
+  park = { pos: Math.max(0, +o.pos || 0) + (live ? o.sent / 1000 : 0), dur: +o.dur || 0, playing: live, at: now };
+  S.nowAt = now - o.age;
+  if (S.nowMine !== false || hand.from !== o.dev) toast(`Press play to continue from your ${o.name === 'PC' ? 'PC' : o.name === 'Phone' ? 'phone' : 'other device'}: ${cur.title}`);
+  S.nowMine = false; hand.from = o.dev; hand.dirty = false;
+  updateNow(); drawProgress(); if (before !== cur.id || !sameQueue) renderQueue(true);
+  saveSession();
+}
+function handStatus() {
+  if (S.settings.playSync === false) return 'Off on this device.';
+  if (!syncOn()) return 'Turn on sync first.';
+  if (hand.st === 'old') return 'Your sync server is an older version without this. Press the button to see how to update it.';
+  if (hand.st === 'code') return 'The sync code is wrong.';
+  if (hand.st === 'down') return "Can't reach the server right now. It keeps trying." + (hand.ok ? ' Last worked ' + ago(hand.ok) + '.' : '');
+  return hand.ok ? 'Working. Last synced ' + ago(hand.ok) + '.' : 'Not synced yet.';
+}
+function refreshHandUI() { const el = $('#handst'); if (el) el.textContent = handStatus(); }
+const SERVER_CMD = 'curl -fsSL https://raw.githubusercontent.com/alonshpo/spovi/main/server/install.sh | sudo bash';
+// Settings → Check it now: is the server there, does it support this, and does what we send come back?
+async function checkHandoff() {
+  if (!syncOn()) { toast('Turn on sync first'); return; }
+  toast('Checking…');
+  const lines = [], line = (ok, t) => lines.push(`<li>${ok ? '✓' : '✗'} ${esc(t)}</li>`);
+  let title = 'Everything works', old = false, note = '';
+  try {
+    const h = await handCall('/health');
+    if (!h || !h.ok) throw new Error('no answer');
+    line(true, 'Server reached');
+    old = !(h.features || []).includes('now');
+    line(!old, old ? "This server version doesn't support it yet" : 'Server supports it');
+    if (!old) {
+      const mine = S.nowMine ? myPlayState() : null, r = await handSend(mine);
+      line(true, 'Sync code accepted');
+      if (mine) {
+        const ok = !!(r.you && r.you.q === mine.q && r.you.idx === mine.idx && Math.abs(r.you.pos - mine.pos) < 1);
+        line(ok, ok ? 'Queue and position saved and read back' : "The server didn't save the queue correctly");
+        if (!ok) title = 'Something is wrong';
+      } else note = 'Nothing has been played on this device since it last picked up another one, so there was nothing to send.';
+      const ds = r.devices || [];
+      line(true, ds.length ? 'Other devices: ' + ds.map(d => `${d.name || 'Device'} (${d.playing && d.sent < 25000 ? 'playing now' : 'last used ' + ago(Date.now() - d.age)})`).join(', ') : 'No other device has sent anything yet');
+      hand.st = 'ok'; hand.ok = Date.now(); hand.fails = 0; hand.waitTill = 0;
+    } else { title = 'Your server needs an update'; hand.st = 'old'; hand.waitTill = Date.now() + 10 * 6e4; }
+  } catch (e) {
+    title = "It isn't working";
+    line(false, e.message === 'code' ? 'The sync code is wrong' : e.message === 'old' ? "This server version doesn't support it yet" : "Couldn't reach the server");
+  }
+  refreshHandUI();
+  choiceSheet(`<h4>${title}</h4><ul class="slist checks">${lines.join('')}</ul>${note ? `<p class="sub">${note}</p>` : ''}${old ? `<p class="sub">Everything else keeps syncing as before. To update, run this on your server. It's the same command as the first time, and it keeps your library and sync code:</p><div class="scmd">${esc(SERVER_CMD)}</div>` : ''}`, [
+    ...(old ? [{ label: 'Copy the command', icon: 'link', fn: () => { if (A) A.copy(SERVER_CMD); else navigator.clipboard?.writeText(SERVER_CMD).catch(() => {}); toast('Copied'); } }] : []), { label: 'OK', icon: 'close' }]);
+}
+setInterval(() => handoff(), 10000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) handoff(true); });
+document.addEventListener('pointerdown', e => { if (e.target.closest && e.target.closest('#player,#qpanel,#mini')) hand.touched = Date.now(); }, true);
+
 function syncStatus() {
   const c = S.syncCfg;
   if (!syncOn()) return 'Not set up.';
@@ -1278,7 +1432,10 @@ const VIEWS = {
         <label for="syncCode">Sync code</label><input id="syncCode" value="${esc(S.syncCfg?.code || '')}" autocomplete="off" spellcheck="false">
         <div class="btns"><button class="btn">${syncOn() ? 'Save' : 'Turn on sync'}</button>${syncOn() ? '<button type="button" class="btn ghost" data-act="syncnow">Sync now</button><button type="button" class="btn ghost" data-act="syncoff">Turn off</button>' : ''}</div>
       </form>
-      <p id="syncst" style="margin-top:10px">${syncStatus()}</p></div>`,
+      <p id="syncst" style="margin-top:10px">${syncStatus()}</p></div>
+    <div class="box">${sw('playSync', 'Continue on another device', 'Every 10 seconds, shares the song, position and queue. Open Spovi on your other device and press play to carry on.')}
+      <p id="handst" style="margin-top:10px">${esc(handStatus())}</p>
+      <div class="btns"><button class="btn ghost" data-act="handcheck">Check it now</button></div></div>`,
       background: () => batteryBox(),
       updates: () => updateBox(),
       backup: () => `<div class="box"><p>Copies your likes, playlists and settings as text. Music files aren't included.</p>
@@ -1406,7 +1563,7 @@ $('#qlist').addEventListener('pointerdown', e => {
     grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up);
     if (to !== from) {
       const base = Q.idx + 1, [it] = Q.list.splice(base + from, 1);
-      Q.list.splice(base + to, 0, it); saveSession();
+      Q.list.splice(base + to, 0, it); acted(); saveSession();
     }
     row.style.transform = `translateY(${(to - from) * h}px)`;
     setTimeout(() => { list.classList.remove('sorting'); renderQueue(true); }, 140);
@@ -1830,6 +1987,7 @@ document.addEventListener('click', e => {
     case 'replskip': { const t = replFor; closeSheet(); replFor = null; if (replWhy && cur === t) next(false, true); break; }
     case 'syncnow': syncNow(true); break;
     case 'battery': A.askBattery(); break;
+    case 'handcheck': checkHandoff(); break;
     case 'setpage': go({ name: 'settings', sec: d.s }); break;
     case 'mixtest': testMix(); break;
     case 'ytcancel': ytConnN++; closeSheet(); break;
@@ -1840,6 +1998,7 @@ document.addEventListener('click', e => {
     case 'setbool': {
       S.settings[d.k] = !S.settings[d.k]; save();
       if (d.k === 'adblock') { A?.setAdblock(S.settings.adblock); toast(S.settings.adblock ? 'Ad blocking on' : 'Ad blocking off'); }
+      if (d.k === 'playSync' && S.settings.playSync) { hand.waitTill = 0; handoff(true); }
       render(); break;
     }
     case 'testkey': ytSearch('music', 1).then(() => toast('Your key works')).catch(er => toast(er.message === 'nokey' ? 'Add a key first' : 'Key problem: ' + er.message)); break;
@@ -1875,7 +2034,7 @@ document.addEventListener('submit', e => {
     let url = $('#syncUrl').value.trim(), code = $('#syncCode').value.trim();
     if (url && !/^https?:\/\//.test(url)) url = 'https://' + url;
     if (!url || !code) { toast('Fill in both the address and the code'); return; }
-    S.syncCfg = { url, code }; saveNow(); render(); syncNow(true);
+    S.syncCfg = { url, code }; hand.st = ''; hand.waitTill = 0; hand.sent = ''; saveNow(); render(); syncNow(true); handoff(true);
   }
   else if (f.id === 'ytf') {
     const id = $('#ytCid').value.trim(), sec = $('#ytSec').value.trim();
@@ -2003,7 +2162,7 @@ window.app = {
   shared: handleShared,
   readMix, // used by the release check
   // back in front: correct the lock-screen timer, and the battery setting may have changed
-  resumed() { autoCheckUpdate(); const sb = $('#st-background'); if (sb) sb.textContent = settingState('background'); if (cur && (playing || wantPlay)) sendNowPlaying(!playing); if (view.name === 'settings') { const b = $('#batbox'); if (b) b.outerHTML = batteryBox(); } },
+  resumed() { autoCheckUpdate(); handoff(true); const sb = $('#st-background'); if (sb) sb.textContent = settingState('background'); if (cur && (playing || wantPlay)) sendNowPlaying(!playing); if (view.name === 'settings') { const b = $('#batbox'); if (b) b.outerHTML = batteryBox(); } },
   // headphones / Bluetooth connected or disconnected
   outputChanged(connected) {
     if (S.settings.pauseOnOutput === false || !cur || !(playing || wantPlay)) return;
@@ -2050,6 +2209,7 @@ if ((!A || A.platform === 'desktop') && navigator.mediaDevices && navigator.medi
 pruneDz();
 try { if (stamp()) saveNow(); else localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
 setTimeout(() => syncNow(false), 1500);
+setTimeout(() => handoff(true), 1200);
 setTimeout(() => checkUpdate(false), 4000);
 setInterval(autoCheckUpdate, UPD_EVERY);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) autoCheckUpdate(); });
