@@ -193,6 +193,7 @@ function engineLoad(t, start = 0, auto = true) {
 const isYt = () => cur && cur.kind === 'yt';
 function engPlay() { if (!cur) return; if (park) { playAt(Q.idx, parkPos(), true); return; } wantPlay = true; watchReset(); if (isYt()) { ytReady ? yt.playVideo() : (pend && (pend.auto = true)); } else audio.play().catch(() => {}); }
 function engPause() { if (!cur) return; if (isYt()) { ytReady && yt.pauseVideo(); if (pend) pend.auto = false; } else audio.pause();
+  stoppedHere();
   const waiting = wantPlay && (!playing || stalled);
   wantPlay = false; stalled = false;
   if (waiting) setPlaying(false); // it was still loading, so the player may not report the pause itself
@@ -213,7 +214,7 @@ function onYtState(e) {
       const d = yt.getVideoData();
       if (d && d.title) { const c = cleanTitle(d.title, d.author); cur.title = c.title; cur.artist = c.artist; delete cur.pending; save(); updateNow(); rerenderSoft(); }
     }
-  } else if (s === 2) { wantPlay = false; stalled = false; setPlaying(false); }
+  } else if (s === 2) { stoppedHere(); wantPlay = false; stalled = false; setPlaying(false); }
   else if (s === 0) { wantPlay = false; stalled = false; setPlaying(false); next(false); }
 }
 
@@ -319,7 +320,7 @@ async function onYtError(e) {
   if (errRun < 5) setTimeout(() => { if (cur === t) next(false, true); }, 1200); else { setPlaying(false); errRun = 0; }
 }
 audio.addEventListener('playing', () => { if (cur && !isYt()) { wantPlay = true; setPlaying(true); } });
-audio.addEventListener('pause', () => { if (cur && !isYt() && audio.src) { wantPlay = false; stalled = false; setPlaying(false); } });
+audio.addEventListener('pause', () => { if (cur && !isYt() && audio.src) { if (!audio.ended) stoppedHere(); wantPlay = false; stalled = false; setPlaying(false); } });
 audio.addEventListener('ended', () => { if (cur && !isYt()) { setPlaying(false); next(false); } });
 audio.addEventListener('error', () => { if (cur && !isYt() && audio.src) { toast("Couldn't open that file — skipping"); setTimeout(() => next(false, true), 900); } });
 
@@ -345,6 +346,7 @@ function applyVolume() {
 function setVolume(v) { S.settings.volume = Math.max(0, Math.min(100, Math.round(v))); muted = false; applyVolume(); save(); }
 function setPlaying(p, silent) {
   if (p || playing) acted();
+  if (p && !hand.on) { hand.on = true; hand.run = uid(); hand.base = null; setTimeout(() => handoff(true)); } // you started it here: tell the other device right away
   playing = p;
   document.body.classList.toggle('playing', p);
   const icon = ic(p ? 'pause' : 'play');
@@ -1160,8 +1162,11 @@ async function handCall(path, body) {
     return await r.json();
   } finally { clearTimeout(t); }
 }
+// Playback was stopped here (not just between two songs).
+function stoppedHere() { if (hand.on) { hand.on = false; setTimeout(() => handoff(true), 300); } }
 async function handSend(mine) {
-  const base = { dev: DEV, name: DEV_NAME, have: hand.q };
+  // the name also carries an id for each time you press play, so the other device can tell a new start
+  const base = { dev: DEV, name: DEV_NAME + ':' + (hand.run || ''), have: hand.q };
   if (!mine) return handCall('/now', base);
   const { queue, ...small } = mine;
   let r = await handCall('/now', Object.assign({ state: hand.sent === mine.q ? small : mine }, base));
@@ -1170,31 +1175,49 @@ async function handSend(mine) {
   return r;
 }
 async function handoff(force) {
+  if (force && hand.busy) hand.again = true;
   if (!handOn() || hand.busy || (!force && Date.now() < hand.waitTill)) return;
   if (document.hidden && !playing && !hand.dirty) return; // nothing to say and nobody looking
   hand.busy = true;
-  const url = S.syncCfg.url;
+  const url = S.syncCfg.url, run = hand.on ? hand.run : '';
   try {
     const wasDirty = hand.dirty; hand.dirty = false;
     let r;
     try { r = await handSend(S.nowMine ? myPlayState() : null); } catch (e) { hand.dirty = wasDirty; throw e; }
     if (!handOn() || S.syncCfg.url !== url) return;
     hand.fails = 0; hand.waitTill = 0; hand.st = 'ok'; hand.ok = Date.now();
-    if (r && r.other) takeOver(r.other);
+    if (!yieldTo(r, run) && r && r.other) takeOver(r.other);
   } catch (e) {
     hand.st = e.message === 'old' || e.message === 'code' ? e.message : 'down';
     hand.fails++;
-    hand.waitTill = Date.now() + (hand.st === 'old' ? 10 * 6e4 : hand.fails > 3 ? 6e4 : 0);
-  } finally { hand.busy = false; refreshHandUI(); }
+    hand.waitTill = Date.now() + (hand.st === 'old' ? 10 * 6e4 : hand.fails > 3 ? 12000 : 0);
+  } finally { hand.busy = false; refreshHandUI(); if (hand.again) { hand.again = false; setTimeout(() => handoff(true), 50); } }
 }
 // Marks this device as the one you're using.
 function acted() { S.nowAt = Date.now(); S.nowMine = true; hand.dirty = true; }
+// Only one device plays at a time: if another one starts while this one is playing, this one pauses.
+// The first answer after starting here is only a starting point, so the device started last always wins.
+function yieldTo(r, run) {
+  if (!hand.on || run !== hand.run) return false; // not playing, or asked before this start
+  const ds = (r && r.devices) || [], base = hand.base;
+  hand.base = Object.fromEntries(ds.map(d => [d.dev, d.playing ? d.name : '']));
+  const d = base && ds.find(d => d.playing && d.sent < 25000 && base[d.dev] !== d.name);
+  if (!d) return false;
+  engPause();
+  hand.base = null; hand.from = d.dev; hand.told = true;
+  toast(`Paused here: now playing on your ${devWord(d.name)}`);
+  return true;
+}
+const devKind = n => String(n || 'Device').split(':')[0];
+const devWord = n => ({ PC: 'PC', Phone: 'phone' })[devKind(n)] || 'other device';
 // Shows another device's queue here, ready to continue. Never while something plays here or you're using the player.
 function takeOver(o) {
   const now = Date.now();
   if (playing || wantPlay || (cur && !cur.vid && cur.kind === 'yt' && !park)) return;
   if (now - hand.touched < 20000 || !$('#sheet').hidden) return;
-  if (!(o.age < now - (S.nowAt || 0) - (S.nowMine ? 300 : 1500))) return; // this device was used last
+  const mineAge = now - (S.nowAt || 0), key = [o.dev, o.q, o.idx, o.pos, o.playing].join();
+  // already showing that device: any change counts. Otherwise the device used last wins.
+  if (!S.nowMine && hand.from === o.dev && hand.key ? key === hand.key : !(o.age < mineAge - 300)) return;
   if (o.queue) {
     const x = o.queue;
     if (!Array.isArray(x.list)) return;
@@ -1224,8 +1247,9 @@ function takeOver(o) {
   const live = o.playing && o.sent < 25000;
   park = { pos: Math.max(0, +o.pos || 0) + (live ? o.sent / 1000 : 0), dur: +o.dur || 0, playing: live, at: now };
   S.nowAt = now - o.age;
-  if (S.nowMine !== false || hand.from !== o.dev) toast(`Press play to continue from your ${o.name === 'PC' ? 'PC' : o.name === 'Phone' ? 'phone' : 'other device'}: ${cur.title}`);
-  S.nowMine = false; hand.from = o.dev; hand.dirty = false;
+  if (!hand.told && (S.nowMine !== false || hand.from !== o.dev)) toast(`Press play to continue from your ${devWord(o.name)}: ${cur.title}`);
+  hand.told = false;
+  S.nowMine = false; hand.from = o.dev; hand.key = key; hand.dirty = false;
   updateNow(); drawProgress(); if (before !== cur.id || !sameQueue) renderQueue(true);
   saveSession();
 }
@@ -1260,7 +1284,7 @@ async function checkHandoff() {
         if (!ok) title = 'Something is wrong';
       } else note = 'Nothing has been played on this device since it last picked up another one, so there was nothing to send.';
       const ds = r.devices || [];
-      line(true, ds.length ? 'Other devices: ' + ds.map(d => `${d.name || 'Device'} (${d.playing && d.sent < 25000 ? 'playing now' : 'last used ' + ago(Date.now() - d.age)})`).join(', ') : 'No other device has sent anything yet');
+      line(true, ds.length ? 'Other devices: ' + ds.map(d => `${devKind(d.name)} (${d.playing && d.sent < 25000 ? 'playing now' : 'last used ' + ago(Date.now() - d.age)})`).join(', ') : 'No other device has sent anything yet');
       hand.st = 'ok'; hand.ok = Date.now(); hand.fails = 0; hand.waitTill = 0;
     } else { title = 'Your server needs an update'; hand.st = 'old'; hand.waitTill = Date.now() + 10 * 6e4; }
   } catch (e) {
@@ -1271,7 +1295,8 @@ async function checkHandoff() {
   choiceSheet(`<h4>${title}</h4><ul class="slist checks">${lines.join('')}</ul>${note ? `<p class="sub">${note}</p>` : ''}${old ? `<p class="sub">Everything else keeps syncing as before. To update, run this on your server. It's the same command as the first time, and it keeps your library and sync code:</p><div class="scmd">${esc(SERVER_CMD)}</div>` : ''}`, [
     ...(old ? [{ label: 'Copy the command', icon: 'link', fn: () => { if (A) A.copy(SERVER_CMD); else navigator.clipboard?.writeText(SERVER_CMD).catch(() => {}); toast('Copied'); } }] : []), { label: 'OK', icon: 'close' }]);
 }
-setInterval(() => handoff(), 10000);
+let handTick = 0;
+setInterval(() => { if (++handTick % 2 === 0 || playing) handoff(); }, 5000); // every 10 s, and every 5 s while playing here
 document.addEventListener('visibilitychange', () => { if (!document.hidden) handoff(true); });
 document.addEventListener('pointerdown', e => { if (e.target.closest && e.target.closest('#player,#qpanel,#mini')) hand.touched = Date.now(); }, true);
 
@@ -1433,7 +1458,7 @@ const VIEWS = {
         <div class="btns"><button class="btn">${syncOn() ? 'Save' : 'Turn on sync'}</button>${syncOn() ? '<button type="button" class="btn ghost" data-act="syncnow">Sync now</button><button type="button" class="btn ghost" data-act="syncoff">Turn off</button>' : ''}</div>
       </form>
       <p id="syncst" style="margin-top:10px">${syncStatus()}</p></div>
-    <div class="box">${sw('playSync', 'Continue on another device', 'Every 10 seconds, shares the song, position and queue. Open Spovi on your other device and press play to carry on.')}
+    <div class="box">${sw('playSync', 'Continue on another device', 'Shares the song, position and queue every few seconds. Press play on your other device to carry on there; this one then pauses.')}
       <p id="handst" style="margin-top:10px">${esc(handStatus())}</p>
       <div class="btns"><button class="btn ghost" data-act="handcheck">Check it now</button></div></div>`,
       background: () => batteryBox(),
