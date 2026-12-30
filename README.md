@@ -9,6 +9,7 @@ A Spotify-style music player for Android that streams songs from YouTube, with s
   - The new songs come from YouTube's Mixes: what people who play your songs also play. Songs that several of your songs lead to come first.
   - It learns from what you skip and what you let play. You can add a pick to the playlist or tap "Not for me".
   - Set it to Familiar, Balanced or Adventurous in Settings.
+  - **100% mix** on a playlist plays only new songs from the Mixes of its songs, and keeps going.
 - **Saves your search quota.** Mixes use no searches. If they aren't available, Spovi falls back to Deezer's free "similar artists" data and your own library.
 - **In-app updates.** Settings → App updates. This needs the GitHub repository to be public and a saved signing key: a `KEYSTORE_B64` repository secret holding the app's 64-character key, which matches `.github/groove-cert.pem`.
 - **Keep playing.** When the queue runs out, it carries on with similar songs. You can turn this off in Settings.

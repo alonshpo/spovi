@@ -426,7 +426,7 @@ function playAt(i, start = 0, auto = true, explicit = false) {
   if (auto) pushHistory(t.id);
   updateNow(); saveSession();
   if (auto) sendNowPlaying(true);
-  if (Q.idx >= Q.list.length - 2 && S.settings.autoplay && Q.shuffle === 'smart') setTimeout(topUp);
+  if (Q.idx >= Q.list.length - 2 && S.settings.autoplay && Q.shuffle === 'smart' && !allMix()) setTimeout(topUp);
   else if (Q.shuffle === 'smart') setTimeout(ensurePicks); // after refreshSmart, if this song change also starts one
 }
 function pushHistory(id) { S.history = [id, ...S.history.filter(x => x !== id)].slice(0, 200); save(); }
@@ -447,6 +447,12 @@ function next(user = true, auto) {
   finishCurrent(user ? 'skip' : 'end');
   if (!user && !auto && Q.repeat === 'one') return playAt(Q.idx);
   if (Q.idx < Q.list.length - 1) return playAt(Q.idx + 1);
+  if (allMix()) { // you were faster than the search for new songs
+    toast('Finding the next songs…');
+    const at = Q.idx, tok = smartTok, go = () => { if (tok === smartTok && Q.idx === at) Q.list.length > at + 1 ? playAt(at + 1) : endOfQueue(); };
+    moreLikeThis(1).then(go, go);
+    return;
+  }
   if (Q.repeat === 'all') {
     const o = orderFor(Q.orig, null);
     Q.list = o.map(id => ({ id, u: uid() }));
@@ -480,6 +486,7 @@ function addToQueue(id, nextUp) {
 }
 function cycleShuffle() {
   Q.shuffle = { off: 'on', on: 'smart', smart: 'off' }[Q.shuffle];
+  if (Q.ctx && Q.ctx.mix100) { const { mix100, base, ...c } = Q.ctx; Q.ctx = Object.assign(c, { name: base || c.name }); } // back to the playlist itself
   if (cur && Q.orig.length) {
     const manual = Q.list.slice(Q.idx + 1).filter(x => x.q);
     const rest = Q.orig.filter(id => id !== cur.id);
@@ -688,7 +695,7 @@ const sugItem = id => ({ id, sug: true, u: uid(), why: whyPick[id] || '', seed: 
 const whyText = x => x.why || (isNewArtist(x.id) ? 'New artist' : 'Smart pick');
 // Draws random songs from the whole set and takes ONE pick from the Mix of each, so every new song is based
 // on a different song of yours. Songs already behind a pick in the queue wait until the others had a turn.
-async function mixPicks(ctxIds, want, exclude) {
+async function mixPicks(ctxIds, want, exclude, all) {
   if (!S.settings.apiKey || want < 1) return [];
   knownCache = null;
   const songs = shuffleArr(uniq(ctxIds).map(T).filter(t => t && t.kind === 'yt' && t.vid));
@@ -702,7 +709,9 @@ async function mixPicks(ctxIds, want, exclude) {
   const bad = new Set(S.disliked), badArt = new Set(S.badArtists || []);
   const taste = {};
   for (const id in S.stats) { const a = art(id); if (a) taste[a] = (taste[a] || 0) + (S.stats[id].p || 0) - 1.5 * (S.stats[id].s || 0); }
-  const disc = S.settings.discovery ?? 1, known = knownArtists();
+  let disc = S.settings.discovery ?? 1;
+  if (all && disc === 0) disc = 1; // "Familiar" would leave almost nothing
+  const known = knownArtists();
   // in how many of this set's Mixes (read so far) a song appears: more of your songs leading to it is a good sign
   const agree = {};
   for (const t of songs) for (const c of mixCached(t.vid) || []) agree[c[1]] = (agree[c[1]] || 0) + 1;
@@ -822,6 +831,7 @@ let smartTok = 0;
 let refreshing = false;
 const PICK_STEP = 4, PICKS_AHEAD = 15;
 async function refreshSmart() {
+  if (allMix()) { smartTok++; refreshing = false; renderQueue(); ensurePicks(); return; }
   const tok = ++smartTok;
   refreshing = Q.shuffle === 'smart' && !!Q.orig.length;
   // strip old picks from what's coming up
@@ -854,6 +864,7 @@ async function refreshSmart() {
 let picking = false;
 async function ensurePicks() {
   if (Q.shuffle !== 'smart' || refreshing || picking || !Q.orig.length) return;
+  if (allMix()) return fillAllMix();
   const every = +S.settings.smartEvery || 3;
   const tailInfo = () => {
     const ahead = Q.list.slice(Q.idx + 1);
@@ -882,11 +893,20 @@ async function ensurePicks() {
     saveSession(); renderQueue(true);
   } catch (e) {} finally { picking = false; if (more || tok !== smartTok) setTimeout(ensurePicks); }
 }
+async function fillAllMix() {
+  const missing = PICKS_AHEAD - (Q.list.length - 1 - Q.idx);
+  if (missing <= 0) return;
+  picking = true;
+  let more = false;
+  const tok = smartTok;
+  try { more = await moreLikeThis(Math.min(PICK_STEP, missing)); } catch (e) {} finally { picking = false; if (more || tok !== smartTok) setTimeout(ensurePicks); }
+}
 async function moreLikeThis(n) {
   const tok = smartTok;
   const yours = Q.list.filter(x => !x.sug); // follow your own songs, not earlier picks, so it doesn't drift away
   const seed = Q.orig.length ? Q.orig : uniq((yours.length ? yours : Q.list).slice(-25).map(x => x.id));
-  const ids = await suggestionsFor(seed.length ? seed : S.history.slice(0, 25), n, Q.list.map(x => x.id));
+  let ids = await (allMix() ? mixOnly : suggestionsFor)(seed.length ? seed : S.history.slice(0, 25), n, Q.list.map(x => x.id));
+  ids = ids.filter(id => !Q.list.some(x => x.id === id)); // another search may have added it meanwhile
   if (!ids.length || tok !== smartTok) return false;
   offered(ids);
   ids.forEach(id => { keep(id); Q.list.push(sugItem(id)); });
@@ -895,6 +915,35 @@ async function moreLikeThis(n) {
 }
 let toppingUp = false;
 async function topUp() { if (toppingUp || refreshing) return; toppingUp = true; try { await moreLikeThis(PICK_STEP); } finally { toppingUp = false; } }
+// "100% mix": nothing but new songs from the Mixes of this playlist's songs, for as long as you listen.
+const allMix = () => !!(Q.ctx && Q.ctx.mix100) && Q.shuffle === 'smart';
+async function mixOnly(ids, want, exclude) {
+  const picks = await mixPicks(ids, want, exclude, true);
+  if (picks.length) return picks;
+  // a small playlist can run dry: go on from the new songs it already led to
+  const found = Q.ctx && Q.ctx.mix100 ? Q.list.filter(x => x.sug).slice(-30).map(x => x.id) : [];
+  return found.length ? mixPicks(found, want, [...ids, ...exclude], true) : [];
+}
+let mixStart = 0;
+async function playAllMix(ids, info) {
+  ids = ids.filter(id => T(id));
+  if (!S.settings.apiKey) { toast('Add your YouTube key first'); openSettings('key'); return; }
+  if (!ids.some(id => T(id).kind === 'yt')) { toast('This needs YouTube songs in the list'); return; }
+  const n = ++mixStart, tok = smartTok;
+  toast('Finding songs from the Mixes…');
+  let first = [];
+  try { first = await mixPicks(ids, 1, ids, true); } catch (e) {}
+  if (n !== mixStart || tok !== smartTok) return; // you started something else meanwhile
+  if (!first.length) { toast(S.mixStat && !S.mixStat.ok ? "YouTube's Mixes aren't loading right now. Try again in a few minutes." : 'No new songs found in the Mixes this time. Try again.'); return; }
+  finishCurrent('skip');
+  smartTok++; refreshing = false;
+  ids.forEach(keep); first.forEach(keep);
+  Q.orig = ids.slice(); Q.shuffle = 'smart'; Q.ctx = Object.assign({}, info, { name: info.name + ' · 100% mix', base: info.name, mix100: true });
+  Q.list = first.map(sugItem);
+  offered(first);
+  playAt(0); // this also starts filling the queue
+  openPlayer();
+}
 function smartMix() {
   const ids = uniq([...S.liked, ...S.history.slice(0, 60), ...S.playlists.flatMap(p => p.ids)]).filter(id => T(id) && !S.disliked.includes(id));
   if (!ids.length) { toast('Like or play a few songs first'); go({ name: 'search' }); return; }
@@ -1404,6 +1453,7 @@ const VIEWS = {
     return `<header class="top"><button class="ib" data-act="back" aria-label="Back">${ic('back')}</button></header>
     <div class="lhead">${big}<h1>${esc(info.name)}</h1><p>${ids.length} song${ids.length === 1 ? '' : 's'}</p>
       <div class="acts">${extra}<span class="grow"></span>
+        ${ids.length && v.key !== 'files' ? `<button class="sbtn" data-act="ctxmix" data-key="${esc(v.key)}" title="Only new songs, from the Mixes of these songs">100% mix</button>` : ''}
         ${ids.length ? `<button class="sbtn" data-act="ctxsmart" data-key="${esc(v.key)}">${ic('sparkle', 18)}Smart shuffle</button>
         <button class="pbtn" data-act="ctxplay" data-key="${esc(v.key)}" aria-label="Play">${ic('play', 30)}</button>` : ''}
       </div></div>
@@ -1963,6 +2013,7 @@ document.addEventListener('click', e => {
     case 'open': go({ name: 'list', key: d.key }); break;
     case 'playrow': { const ids = ctxIds(d.key); if (cur && ids[+d.i] === cur.id) { togglePlay(); break; } playContext(ids, +d.i, ctxInfo(d.key)); break; }
     case 'ctxplay': playContext(ctxIds(d.key), Q.shuffle === 'off' ? 0 : null, ctxInfo(d.key)); break;
+    case 'ctxmix': playAllMix(ctxIds(d.key), ctxInfo(d.key)); break;
     case 'ctxsmart': playContext(ctxIds(d.key), null, ctxInfo(d.key), 'smart'); openPlayer(); break;
     case 'like': toggleLike(d.id); break;
     case 'likecur': if (cur) toggleLike(cur.id); break;
